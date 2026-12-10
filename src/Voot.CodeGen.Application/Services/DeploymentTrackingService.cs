@@ -77,8 +77,8 @@ public sealed class DeploymentTrackingService(
 
     /// <summary>The combined script for everything still outstanding in an environment.</summary>
     /// <param name="currentSchema">
-    /// The project's database as it is now. When given, the script also comes in a version with
-    /// the stored procedures of the tables the pending changes touched appended.
+    /// The project's database as it is now. When given, the script comes with a section of
+    /// stored procedures for the tables the pending changes touched, ready to append.
     /// </param>
     public async Task<PendingScript> GetPendingScriptAsync(
         Guid projectId,
@@ -97,7 +97,7 @@ public sealed class DeploymentTrackingService(
 
         return new PendingScript(environment, pending.Count, sql)
         {
-            SqlWithProcedures = procedures is null ? null : sql + procedures.Sql,
+            ProcedureSection = procedures?.Sql,
             ProcedureTables = procedures?.Tables ?? []
         };
     }
@@ -132,13 +132,14 @@ public sealed record PendingScript(DeploymentEnvironment Environment, int Count,
     public bool IsEmpty => Count == 0;
 
     /// <summary>
-    /// The script with the touched tables' stored procedures appended, or null when no pending
-    /// change touched a table that has procedures.
+    /// The touched tables' stored procedures, to append to <see cref="Sql"/>; null when no
+    /// pending change touched a table that has procedures. Kept apart from the script so the
+    /// page carries the script only once.
     /// </summary>
-    public string? SqlWithProcedures { get; init; }
+    public string? ProcedureSection { get; init; }
 
-    /// <summary>Qualified names of the tables whose procedures <see cref="SqlWithProcedures"/> appends.</summary>
+    /// <summary>Qualified names of the tables whose procedures <see cref="ProcedureSection"/> holds.</summary>
     public IReadOnlyList<string> ProcedureTables { get; init; } = [];
 
-    public bool CanAppendProcedures => SqlWithProcedures is not null;
+    public bool CanAppendProcedures => ProcedureSection is not null;
 }

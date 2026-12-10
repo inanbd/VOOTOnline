@@ -100,7 +100,13 @@ public static class GenerationScopePlanner
 
         foreach (var tableDiff in diff.ChangedTables)
         {
-            foreach (var table in afterByName[tableDiff.TableName])
+            // Match on schema and name, so altering dbo.Invoice does not also count
+            // archive.Invoice as changed. A diff without a schema falls back to the name.
+            var matches = afterByName[tableDiff.TableName]
+                .Where(t => tableDiff.Owner is null ||
+                            string.Equals(t.Owner, tableDiff.Owner, StringComparison.OrdinalIgnoreCase));
+
+            foreach (var table in matches)
             {
                 changed.Add(TableSelection.KeyOf(table));
             }

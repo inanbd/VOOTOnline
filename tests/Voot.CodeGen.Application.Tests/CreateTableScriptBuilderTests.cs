@@ -14,8 +14,8 @@ public class CreateTableScriptBuilderTests
         int scale = 0,
         bool nullable = false,
         bool identity = false,
-        decimal? seed = null,
-        decimal? increment = null,
+        string? seed = null,
+        string? increment = null,
         string? defaultValue = null,
         string? defaultName = null,
         string? computed = null,
@@ -45,7 +45,7 @@ public class CreateTableScriptBuilderTests
     /// <summary>An invoice table exercising every clause the builder writes.</summary>
     private static TableModel Invoice()
     {
-        var id = Column("InvoiceId", "int", identity: true, seed: 1000, increment: 1);
+        var id = Column("InvoiceId", "int", identity: true, seed: "1000", increment: "1");
         var customer = Column("CustomerId", "int");
         var code = Column("Code", "varchar", size: 20, collation: "Latin1_General_CS_AS");
         var qty = Column("Qty", "int", defaultValue: "((1))", defaultName: "DF_Invoice_Qty");
@@ -258,6 +258,268 @@ public class CreateTableScriptBuilderTests
         Assert.Contains("CREATE TABLE [dbo].[My]]Table]", sql, StringComparison.Ordinal);
         Assert.Contains("[Weird]]Name] int NOT NULL", sql, StringComparison.Ordinal);
         Assert.Contains("CONSTRAINT [PK]]x] PRIMARY KEY ([Weird]]Name] ASC)", sql, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Keeps_a_name_with_a_line_break_inside_the_header_comment()
+    {
+        var id = Column("Id", "int");
+        var table = new TableModel
+        {
+            Name = "T\nDROP TABLE x --",
+            Owner = "dbo",
+            Columns = [id],
+            PrimaryKey = new PrimaryKeyModel { Name = "PK_T", MemberColumns = [id] },
+            ForeignKeys = []
+        };
+
+        var sql = CreateTableScriptBuilder.Build(table);
+
+        Assert.Contains("-- CREATE TABLE for [dbo].[T DROP TABLE x --]\n", sql, StringComparison.Ordinal);
+        Assert.Contains("CREATE TABLE [dbo].[T\nDROP TABLE x --]", sql, StringComparison.Ordinal);
+    }
+
+    private static TableModel Single(ColumnModel[] columns, Func<TableModel, TableModel>? change = null)
+    {
+        var table = new TableModel
+        {
+            Name = "T",
+            Owner = "dbo",
+            Columns = columns,
+            PrimaryKey = new PrimaryKeyModel { Name = "PK_T", MemberColumns = [columns[0]] },
+            ForeignKeys = []
+        };
+
+        return change is null ? table : change(table);
+    }
+
+    [Fact]
+    public void Lists_definitions_the_login_cannot_see_instead_of_failing()
+    {
+        var id = Column("Id", "int");
+        var hiddenDefault = Column("Qty", "int", defaultName: "DF_T_Qty");
+        var hiddenComputed = new ColumnModel
+        {
+            Name = "Total", Ordinal = 2, NativeType = "int", DataType = SqlDataType.Int, IsComputed = true, TableName = "T"
+        };
+        var table = new TableModel
+        {
+            Name = "T",
+            Owner = "dbo",
+            Columns = [id, hiddenDefault, hiddenComputed],
+            PrimaryKey = new PrimaryKeyModel { Name = "PK_T", MemberColumns = [id] },
+            ForeignKeys = [],
+            CheckConstraints = [new CheckConstraintModel { Name = "CK_T_Qty", Definition = null }],
+            Indexes = [new IndexModel { Name = "UX_T_Qty", MemberColumns = [hiddenDefault], IsUnique = true, HasFilter = true }]
+        };
+
+        var sql = CreateTableScriptBuilder.Build(table);
+
+        Assert.Contains("may not see some definitions (it needs VIEW DEFINITION)", sql, StringComparison.Ordinal);
+        Assert.Contains("--   computed column [Total] (left out)", sql, StringComparison.Ordinal);
+        Assert.Contains("--   default [DF_T_Qty] on [Qty] (left out)", sql, StringComparison.Ordinal);
+        Assert.Contains("--   check constraint [CK_T_Qty] (left out)", sql, StringComparison.Ordinal);
+        Assert.Contains("-- Index [UX_T_Qty] is filtered, and this login may not see its filter", sql, StringComparison.Ordinal);
+        Assert.Contains("[Qty] int NOT NULL,", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("[Total]", sql.Split("CREATE TABLE")[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("CREATE UNIQUE", sql, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Writes_identity_seeds_beyond_the_decimal_range_verbatim()
+    {
+        var id = Column("Id", "numeric", precision: 38, identity: true,
+            seed: "100000000000000000000000000000", increment: "-5");
+
+        var sql = CreateTableScriptBuilder.ColumnDefinition(id);
+
+        Assert.Equal("[Id] numeric(38, 0) IDENTITY(100000000000000000000000000000,-5) NOT NULL", sql);
+    }
+
+    [Fact]
+    public void Qualifies_user_defined_and_typed_xml_columns()
+    {
+        var alias = new ColumnModel
+        {
+            Name = "Code", Ordinal = 0, NativeType = "Wide Name", UserTypeSchema = "app", DataType = SqlDataType.Unknown,
+            Size = 40, AllowDbNull = true, TableName = "T"
+        };
+        var document = new ColumnModel
+        {
+            Name = "Doc", Ordinal = 1, NativeType = "xml", DataType = SqlDataType.Xml, Size = -1, AllowDbNull = true,
+            XmlCollectionSchema = "dbo", XmlCollectionName = "OrderXsd", IsXmlDocument = true, TableName = "T"
+        };
+        var content = new ColumnModel
+        {
+            Name = "Frag", Ordinal = 2, NativeType = "xml", DataType = SqlDataType.Xml, Size = -1, AllowDbNull = true,
+            XmlCollectionSchema = "dbo", XmlCollectionName = "OrderXsd", TableName = "T"
+        };
+
+        Assert.Equal("[Code] [app].[Wide Name] NULL", CreateTableScriptBuilder.ColumnDefinition(alias));
+        Assert.Equal("[Doc] xml(DOCUMENT [dbo].[OrderXsd]) NULL", CreateTableScriptBuilder.ColumnDefinition(document));
+        Assert.Equal("[Frag] xml(CONTENT [dbo].[OrderXsd]) NULL", CreateTableScriptBuilder.ColumnDefinition(content));
+    }
+
+    [Fact]
+    public void Writes_column_attributes_that_change_behaviour()
+    {
+        var sparse = new ColumnModel
+        {
+            Name = "S", Ordinal = 0, NativeType = "varchar", DataType = SqlDataType.VarChar, Size = 10,
+            AllowDbNull = true, IsSparse = true, TableName = "T"
+        };
+        var set = new ColumnModel
+        {
+            Name = "Props", Ordinal = 1, NativeType = "xml", DataType = SqlDataType.Xml, Size = -1,
+            AllowDbNull = true, IsColumnSet = true, TableName = "T"
+        };
+        var rowGuid = new ColumnModel
+        {
+            Name = "G", Ordinal = 2, NativeType = "uniqueidentifier", DataType = SqlDataType.UniqueIdentifier,
+            IsRowGuidColumn = true, DefaultValue = "(newsequentialid())", DefaultConstraintName = "DF_G", TableName = "T"
+        };
+        var masked = new ColumnModel
+        {
+            Name = "Phone", Ordinal = 3, NativeType = "varchar", DataType = SqlDataType.VarChar, Size = 20,
+            AllowDbNull = true, MaskingFunction = "partial(2, \"XX''X\", 0)", TableName = "T"
+        };
+        var start = new ColumnModel
+        {
+            Name = "ValidFrom", Ordinal = 4, NativeType = "datetime2", DataType = SqlDataType.DateTime2, Scale = 2,
+            GeneratedAlways = GeneratedAlwaysKind.RowStart, IsHidden = true, TableName = "T"
+        };
+        var identity = Column("Id", "int", identity: true, seed: "1", increment: "1") is var plain
+            ? new ColumnModel
+            {
+                Name = plain.Name, Ordinal = plain.Ordinal, NativeType = plain.NativeType, DataType = plain.DataType,
+                IsIdentity = true, IdentitySeed = "1", IdentityIncrement = "1", IdentityNotForReplication = true, TableName = "T"
+            }
+            : null;
+
+        Assert.Equal("[S] varchar(10) SPARSE NULL", CreateTableScriptBuilder.ColumnDefinition(sparse));
+        Assert.Equal("[Props] xml COLUMN_SET FOR ALL_SPARSE_COLUMNS", CreateTableScriptBuilder.ColumnDefinition(set));
+        Assert.Equal(
+            "[G] uniqueidentifier NOT NULL ROWGUIDCOL CONSTRAINT [DF_G] DEFAULT (newsequentialid())",
+            CreateTableScriptBuilder.ColumnDefinition(rowGuid));
+        Assert.Equal(
+            "[Phone] varchar(20) MASKED WITH (FUNCTION = 'partial(2, \"XX''X\", 0)') NULL",
+            CreateTableScriptBuilder.ColumnDefinition(masked));
+        Assert.Equal(
+            "[ValidFrom] datetime2(2) GENERATED ALWAYS AS ROW START HIDDEN NOT NULL",
+            CreateTableScriptBuilder.ColumnDefinition(start));
+        Assert.Equal("[Id] int IDENTITY(1,1) NOT FOR REPLICATION NOT NULL", CreateTableScriptBuilder.ColumnDefinition(identity!));
+    }
+
+    [Fact]
+    public void Declares_system_versioning_and_its_period()
+    {
+        var id = Column("Id", "int");
+        var from = new ColumnModel
+        {
+            Name = "ValidFrom", Ordinal = 1, NativeType = "datetime2", DataType = SqlDataType.DateTime2, Scale = 7,
+            GeneratedAlways = GeneratedAlwaysKind.RowStart, TableName = "T"
+        };
+        var to = new ColumnModel
+        {
+            Name = "ValidTo", Ordinal = 2, NativeType = "datetime2", DataType = SqlDataType.DateTime2, Scale = 7,
+            GeneratedAlways = GeneratedAlwaysKind.RowEnd, TableName = "T"
+        };
+
+        var sql = CreateTableScriptBuilder.Build(Single([id, from, to], t => new TableModel
+        {
+            Name = t.Name, Owner = t.Owner, Columns = t.Columns, PrimaryKey = t.PrimaryKey, ForeignKeys = [],
+            Temporal = TemporalKind.SystemVersioned,
+            TemporalPartner = ("history", "T_History"),
+            SystemTimePeriod = ("ValidFrom", "ValidTo")
+        }));
+
+        Assert.Contains("    PERIOD FOR SYSTEM_TIME ([ValidFrom], [ValidTo])\n)\n", sql, StringComparison.Ordinal);
+        Assert.Contains("WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = [history].[T_History]));\nGO", sql, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Explains_a_history_table()
+    {
+        var sql = CreateTableScriptBuilder.Build(Single([Column("Id", "int")], t => new TableModel
+        {
+            Name = t.Name, Owner = t.Owner, Columns = t.Columns, ForeignKeys = [],
+            Temporal = TemporalKind.History,
+            TemporalPartner = ("dbo", "Orders")
+        }));
+
+        Assert.Contains("-- Note: this is the history table of [dbo].[Orders].", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("SYSTEM_VERSIONING", sql, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Scripts_indexes_before_foreign_keys_that_may_reference_them()
+    {
+        var id = Column("Id", "int");
+        var code = Column("Code", "int");
+        var parent = Column("ParentCode", "int", nullable: true);
+        var sql = CreateTableScriptBuilder.Build(new TableModel
+        {
+            Name = "SelfUq",
+            Owner = "dbo",
+            Columns = [id, code, parent],
+            PrimaryKey = new PrimaryKeyModel { Name = "PK_SelfUq", MemberColumns = [id] },
+            ForeignKeys =
+            [
+                new ForeignKeyModel
+                {
+                    Name = "FK_SelfUq_Parent", ForeignKeyTableName = "SelfUq", ForeignKeyMemberColumns = [parent],
+                    PrimaryKeyTableName = "SelfUq", PrimaryKeyTableOwner = "dbo", PrimaryKeyMemberColumns = [code],
+                    NotForReplication = true, IsDisabled = true
+                }
+            ],
+            Indexes =
+            [
+                new IndexModel { Name = "IX_SelfUq_Parent", MemberColumns = [parent], IsDisabled = true },
+                new IndexModel { Name = "UX_SelfUq_Code", MemberColumns = [code], IsUnique = true, IgnoreDuplicateKeys = true },
+                new IndexModel { Name = "CX_SelfUq", MemberColumns = [code], IsClustered = true }
+            ]
+        });
+
+        var clustered = sql.IndexOf("CREATE CLUSTERED INDEX [CX_SelfUq]", StringComparison.Ordinal);
+        var unique = sql.IndexOf("CREATE UNIQUE NONCLUSTERED INDEX [UX_SelfUq_Code] ON [dbo].[SelfUq] ([Code] ASC) WITH (IGNORE_DUP_KEY = ON);", StringComparison.Ordinal);
+        var foreignKey = sql.IndexOf("ADD CONSTRAINT [FK_SelfUq_Parent]", StringComparison.Ordinal);
+
+        Assert.True(clustered > 0 && unique > clustered && foreignKey > unique, sql);
+        Assert.Contains("    NOT FOR REPLICATION;\nGO\nALTER TABLE [dbo].[SelfUq] NOCHECK CONSTRAINT [FK_SelfUq_Parent];", sql, StringComparison.Ordinal);
+        Assert.EndsWith("ALTER INDEX [IX_SelfUq_Parent] ON [dbo].[SelfUq] DISABLE;\nGO\n", sql, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Writes_check_constraint_options()
+    {
+        var sql = CreateTableScriptBuilder.Build(Single([Column("Qty", "int")], t => new TableModel
+        {
+            Name = t.Name, Owner = t.Owner, Columns = t.Columns, PrimaryKey = t.PrimaryKey, ForeignKeys = [],
+            CheckConstraints = [new CheckConstraintModel { Name = "CK_Qty", Definition = "([Qty]>(0))", NotForReplication = true, IsDisabled = true }]
+        }));
+
+        Assert.Contains("CONSTRAINT [CK_Qty] CHECK NOT FOR REPLICATION ([Qty]>(0))", sql, StringComparison.Ordinal);
+        Assert.Contains("ALTER TABLE [dbo].[T] NOCHECK CONSTRAINT [CK_Qty];", sql, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Scripts_a_graph_node_without_its_internal_columns()
+    {
+        var nodeId = new ColumnModel
+        {
+            Name = "$node_id_ABC", Ordinal = 0, NativeType = "nvarchar", DataType = SqlDataType.NVarChar, Size = 1000,
+            IsGraphInternal = true, IsComputed = true, TableName = "T"
+        };
+        var id = Column("Id", "int");
+        var sql = CreateTableScriptBuilder.Build(new TableModel
+        {
+            Name = "Person", Owner = "dbo", Columns = [nodeId, id], ForeignKeys = [], Features = TableFeatures.GraphNode,
+            Indexes = [new IndexModel { Name = "GRAPH_UNIQUE_INDEX_ABC", MemberColumns = [nodeId], IsUnique = true }]
+        });
+
+        Assert.DoesNotContain("node_id", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("GRAPH_UNIQUE_INDEX", sql, StringComparison.Ordinal);
+        Assert.Contains("    [Id] int NOT NULL\n) AS NODE;\nGO", sql, StringComparison.Ordinal);
     }
 
     [Fact]

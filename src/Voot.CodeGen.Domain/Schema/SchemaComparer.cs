@@ -76,7 +76,7 @@ public static class SchemaComparer
             }
         }
 
-        return new TableDiff(after.Name, added, removed, altered);
+        return new TableDiff(after.Name, added, removed, altered) { Owner = after.Owner };
     }
 
     /// <summary>

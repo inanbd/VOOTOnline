@@ -103,10 +103,35 @@ public class TableReferenceTests
     }
 
     [Fact]
+    public void Reads_a_rename_called_by_a_bracketed_name_once()
+    {
+        var names = Names("""
+            EXEC [sys].[sp_rename] N'dbo.Invoice.Total', N'Amount', N'COLUMN';
+            EXECUTE [sp_rename] 'sales.Order.IX_A', 'IX_B', 'INDEX';
+            EXEC sys.sp_rename 'dbo.tbl_C.X', 'Y', 'COLUMN';
+            EXEC [other].[sp_rename] 'dbo.tbl_D.X', 'Y', 'COLUMN';
+            """);
+
+        Assert.Equal(["dbo.tbl_C?", "dbo.Invoice?", "sales.Order?"], names);
+    }
+
+    [Fact]
+    public void Reads_both_names_of_a_schema_transfer()
+    {
+        Assert.Equal(["dbo.Invoice?", "sales.Invoice?"], Names("ALTER SCHEMA sales TRANSFER dbo.Invoice;"));
+        Assert.Equal(["Invoice?", "archive.Invoice?"], Names("ALTER SCHEMA [archive] TRANSFER OBJECT :: [Invoice];"));
+        Assert.Empty(Names("ALTER SCHEMA sales TRANSFER TYPE::dbo.Code;"));
+        Assert.Empty(Names("ALTER SCHEMA sales AUTHORIZATION bob;"));
+    }
+
+    [Fact]
     public void Survives_an_unterminated_name()
     {
         Assert.Empty(Names("ALTER TABLE [dbo"));
         Assert.Empty(Names("ALTER TABLE"));
+        Assert.Empty(Names("EXEC [sp_rename"));
+        Assert.Empty(Names("ALTER SCHEMA [x"));
+        Assert.Empty(Names("ALTER SCHEMA x TRANSFER"));
     }
 }
 
@@ -142,6 +167,24 @@ public class ChangeImpactTests
         Assert.Equal(
             ["dbo.tbl_Added", "dbo.tbl_Altered", "dbo.tbl_Dropped"],
             ChangeImpact.TouchedTableKeys(before, after));
+    }
+
+    [Fact]
+    public void Leaves_a_same_named_table_in_another_schema_alone()
+    {
+        TableModel InSchema(string owner, params ColumnModel[] columns) =>
+            new() { Name = "Invoice", Owner = owner, Columns = columns, PrimaryKey = null, ForeignKeys = [] };
+
+        var before = Database(
+            InSchema("dbo", Column("Invoice", "Id")),
+            InSchema("archive", Column("Invoice", "Id")));
+
+        var after = Database(
+            InSchema("dbo", Column("Invoice", "Id"), Column("Invoice", "Total", nullable: true)),
+            InSchema("archive", Column("Invoice", "Id")));
+
+        Assert.Equal(["dbo.Invoice"], ChangeImpact.TouchedTableKeys(before, after));
+        Assert.Equal(["dbo.Invoice"], GenerationScopePlanner.ChangedTableKeys(before, after));
     }
 
     [Fact]
@@ -184,7 +227,7 @@ public class ChangedTableResolverTests
         SubmittedByUserId = "u1",
         SqlText = sql,
         Status = ChangeRequestStatus.Applied,
-        AffectedTables = affected
+        AffectedTables = TestRecords.Recorded(affected)
     };
 
     [Fact]
@@ -197,8 +240,37 @@ public class ChangedTableResolverTests
         Assert.NotNull(change.AffectedTableKeys);
         Assert.Empty(change.AffectedTableKeys!);
 
-        change.SetAffectedTables(["dbo.tbl_A", "DBO.TBL_A", "sales.tbl_B", " "]);
-        Assert.Equal(["dbo.tbl_A", "sales.tbl_B"], change.AffectedTableKeys);
+        // Exact: a case-sensitive database can hold both, and SQL Server keeps leading and
+        // trailing spaces and line breaks in bracketed names.
+        change.SetAffectedTables(["dbo.tbl_A", "DBO.TBL_A", "dbo.tbl_A", "", "dbo.trail ", "dbo.Multi\nLine"]);
+        Assert.Equal(["dbo.tbl_A", "DBO.TBL_A", "dbo.trail ", "dbo.Multi\nLine"], change.AffectedTableKeys);
+    }
+
+    [Fact]
+    public void Treats_an_unreadable_record_as_not_recorded()
+    {
+        Assert.Null(Change("SELECT 1;").AffectedTableKeys);
+        Assert.Null(new ChangeRequest
+        {
+            ProjectId = Guid.NewGuid(),
+            SubmittedByUserId = "u1",
+            SqlText = "SELECT 1;",
+            AffectedTables = "dbo.tbl_User"
+        }.AffectedTableKeys);
+    }
+
+    [Fact]
+    public void Matches_recorded_keys_exactly_before_ignoring_case()
+    {
+        TableModel Named(string name) => new() { Name = name, Owner = "dbo", Columns = [], ForeignKeys = [] };
+        var database = new DatabaseModel { Name = "Shop", Tables = [Named("A"), Named("a"), Named("Other")] };
+
+        var exact = ChangedTableResolver.Resolve([Change("", "dbo.A")], database);
+        Assert.Equal(["A"], exact.Tables.Select(t => t.Name));
+
+        var renamedCase = ChangedTableResolver.Resolve([Change("", "dbo.OTHER")], database);
+        Assert.Equal(["Other"], renamedCase.Tables.Select(t => t.Name));
+        Assert.Empty(renamedCase.Missing);
     }
 
     [Fact]
@@ -304,7 +376,7 @@ public class ProcedureSectionTests
         SubmittedByUserId = "u1",
         SqlText = sql,
         Status = ChangeRequestStatus.Applied,
-        AffectedTables = affected,
+        AffectedTables = TestRecords.Recorded(affected),
         SubmittedUtc = Now,
         AppliedUtc = Now
     };
@@ -391,5 +463,21 @@ public class ProcedureSectionTests
         Assert.True(
             combined.IndexOf("ADD Code", StringComparison.Ordinal) < combined.IndexOf("CREATE PROCEDURE", StringComparison.Ordinal),
             "the procedures must come after the change that alters their table");
+    }
+}
+
+/// <summary>Turns a test's newline-separated list of table keys into the stored form.</summary>
+internal static class TestRecords
+{
+    public static string? Recorded(string? lines)
+    {
+        if (lines is null)
+        {
+            return null;
+        }
+
+        var change = new ChangeRequest { ProjectId = Guid.NewGuid(), SubmittedByUserId = "u1", SqlText = "" };
+        change.SetAffectedTables(lines.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+        return change.AffectedTables;
     }
 }

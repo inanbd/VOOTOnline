@@ -26,6 +26,11 @@ public sealed class ForeignKeyModel
 
     public ReferentialAction UpdateAction { get; init; }
 
+    public bool NotForReplication { get; init; }
+
+    /// <summary>True when the constraint exists but is not enforced (<c>NOCHECK</c>).</summary>
+    public bool IsDisabled { get; init; }
+
     public override string ToString() =>
         $"{ForeignKeyTableName}({string.Join(',', ForeignKeyMemberColumns.Select(c => c.Name))}) -> {PrimaryKeyTableName}";
 }

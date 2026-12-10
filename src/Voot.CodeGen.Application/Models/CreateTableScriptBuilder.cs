@@ -1,5 +1,5 @@
-using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using Voot.CodeGen.Domain.Schema;
 
 namespace Voot.CodeGen.Application.Models;
@@ -7,11 +7,12 @@ namespace Voot.CodeGen.Application.Models;
 /// <summary>
 /// Scripts a table as a <c>CREATE TABLE</c> statement from what the catalog says about it:
 /// columns, identity, computed columns, defaults, the primary key, unique and check
-/// constraints, foreign keys and indexes. Foreign keys and indexes follow as separate
-/// statements, the way SQL Server Management Studio scripts them, so a table can be created
-/// before the tables it references.
+/// constraints, system versioning, indexes and foreign keys. Indexes and foreign keys follow
+/// as separate statements, the way SQL Server Management Studio scripts them, so a table can
+/// be created before the tables it references. What the script cannot reproduce is listed in
+/// its header rather than silently dropped.
 /// </summary>
-public static class CreateTableScriptBuilder
+public static partial class CreateTableScriptBuilder
 {
     private const string Indent = "    ";
 
@@ -20,33 +21,107 @@ public static class CreateTableScriptBuilder
         ArgumentNullException.ThrowIfNull(table);
 
         var name = QualifiedName(table.Owner, table.Name);
-        var builder = new StringBuilder();
-
-        builder.Append("-- CREATE TABLE for ").Append(name).Append('\n');
-        builder.Append("-- Scripted from the database catalog. Permissions, triggers, extended properties\n");
-        builder.Append("-- and storage options are not included.\n");
-        builder.Append("SET ANSI_NULLS ON\nGO\nSET QUOTED_IDENTIFIER ON\nGO\n\n");
-
+        var notes = new List<string>();
+        var hidden = new List<string>();
         var lines = new List<string>();
-        lines.AddRange(table.Columns.Select(ColumnDefinition));
+
+        foreach (var column in table.Columns)
+        {
+            if (column.IsGraphInternal)
+            {
+                // AS NODE / AS EDGE below adds these back.
+                continue;
+            }
+
+            if (column.GeneratedAlways is not (GeneratedAlwaysKind.None or GeneratedAlwaysKind.RowStart or GeneratedAlwaysKind.RowEnd))
+            {
+                // Ledger columns; only a ledger table may declare them. The ledger note covers it.
+                continue;
+            }
+
+            if (column.IsComputed && string.IsNullOrWhiteSpace(column.ComputedDefinition))
+            {
+                hidden.Add($"computed column {Quote(column.Name)} (left out)");
+                continue;
+            }
+
+            if (column.DefaultConstraintName is { } defaultName && string.IsNullOrWhiteSpace(column.DefaultValue))
+            {
+                hidden.Add($"default {Quote(defaultName)} on {Quote(column.Name)} (left out)");
+            }
+
+            if (column.IsEncrypted)
+            {
+                notes.Add($"{Quote(column.Name)} is encrypted with Always Encrypted; its encryption is not scripted.");
+            }
+
+            lines.Add(ColumnDefinition(column));
+        }
 
         if (table.PrimaryKey is { } primaryKey)
         {
             var keyIndex = table.Indexes.FirstOrDefault(i => i.IsPrimaryKey);
             lines.Add(
                 $"CONSTRAINT {Quote(primaryKey.Name)} PRIMARY KEY{Clustering(keyIndex)} " +
-                $"({KeyColumns(primaryKey.MemberColumns, keyIndex)})");
+                $"({KeyColumns(primaryKey.MemberColumns, keyIndex)}){IndexOptions(keyIndex)}");
         }
 
         foreach (var unique in table.Indexes.Where(i => i.IsUniqueConstraint && !i.IsPrimaryKey))
         {
-            lines.Add($"CONSTRAINT {Quote(unique.Name)} UNIQUE{Clustering(unique)} ({KeyColumns(unique.MemberColumns, unique)})");
+            lines.Add(
+                $"CONSTRAINT {Quote(unique.Name)} UNIQUE{Clustering(unique)} " +
+                $"({KeyColumns(unique.MemberColumns, unique)}){IndexOptions(unique)}");
         }
+
+        var disabledChecks = new List<CheckConstraintModel>();
 
         foreach (var check in table.CheckConstraints)
         {
-            lines.Add($"CONSTRAINT {Quote(check.Name)} CHECK {Parenthesised(check.Definition)}");
+            if (string.IsNullOrWhiteSpace(check.Definition))
+            {
+                hidden.Add($"check constraint {Quote(check.Name)} (left out)");
+                continue;
+            }
+
+            lines.Add(
+                $"CONSTRAINT {Quote(check.Name)} CHECK{(check.NotForReplication ? " NOT FOR REPLICATION" : "")} " +
+                Parenthesised(check.Definition));
+
+            if (check.IsDisabled)
+            {
+                disabledChecks.Add(check);
+            }
         }
+
+        if (table.SystemTimePeriod is { } period)
+        {
+            lines.Add($"PERIOD FOR SYSTEM_TIME ({Quote(period.Start)}, {Quote(period.End)})");
+        }
+
+        AddTableNotes(table, notes);
+
+        var builder = new StringBuilder();
+        builder.Append("-- CREATE TABLE for ").Append(SchemaFormat.CommentText(name)).Append('\n');
+        builder.Append("-- Scripted from the database catalog. Permissions, triggers, extended properties\n");
+        builder.Append("-- and storage options (filegroups, partitioning, compression) are not included.\n");
+
+        foreach (var note in notes)
+        {
+            builder.Append("-- Note: ").Append(SchemaFormat.CommentText(note)).Append('\n');
+        }
+
+        if (hidden.Count > 0)
+        {
+            builder.Append("-- This login may not see some definitions (it needs VIEW DEFINITION), so these are\n");
+            builder.Append("-- not scripted:\n");
+
+            foreach (var item in hidden)
+            {
+                builder.Append("--   ").Append(SchemaFormat.CommentText(item)).Append('\n');
+            }
+        }
+
+        builder.Append("SET ANSI_NULLS ON\nGO\nSET QUOTED_IDENTIFIER ON\nGO\n\n");
 
         builder.Append("CREATE TABLE ").Append(name).Append('\n');
         builder.Append("(\n");
@@ -57,19 +132,113 @@ public static class CreateTableScriptBuilder
             builder.Append(i < lines.Count - 1 ? ",\n" : "\n");
         }
 
-        builder.Append(");\nGO\n");
+        builder.Append(')');
+
+        if (table.Features.HasFlag(TableFeatures.GraphNode))
+        {
+            builder.Append(" AS NODE");
+        }
+        else if (table.Features.HasFlag(TableFeatures.GraphEdge))
+        {
+            builder.Append(" AS EDGE");
+        }
+
+        if (table.Temporal == TemporalKind.SystemVersioned && table.TemporalPartner is { } history)
+        {
+            builder.Append('\n').Append("WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = ")
+                .Append(QualifiedName(history.Owner, history.Name)).Append("))");
+        }
+
+        builder.Append(";\nGO\n");
+
+        foreach (var check in disabledChecks)
+        {
+            builder.Append('\n').Append(NoCheck(name, check.Name)).Append('\n');
+        }
+
+        // Indexes before foreign keys: a foreign key may reference a unique index, and the
+        // clustered index first, so the others are not rebuilt when it is created.
+        var indexes = table.Indexes
+            .Where(i => !i.IsPrimaryKey && !i.IsUniqueConstraint)
+            .OrderByDescending(i => i.IsClustered || i.TypeDescription is "CLUSTERED COLUMNSTORE")
+            .ToList();
+
+        foreach (var index in indexes)
+        {
+            if (index.MemberColumns.Concat(index.IncludedColumns).Any(c => c.IsGraphInternal))
+            {
+                // AS NODE / AS EDGE creates its own unique index on the graph id; any other
+                // index on graph columns names them by their internal names, which differ.
+                if (!index.Name.StartsWith("GRAPH_UNIQUE_INDEX_", StringComparison.OrdinalIgnoreCase))
+                {
+                    builder.Append('\n')
+                        .Append("-- Index ").Append(SchemaFormat.CommentText(Quote(index.Name)))
+                        .Append(" is on graph columns, so it is not scripted here.\n");
+                }
+
+                continue;
+            }
+
+            if (index.HasFilter && string.IsNullOrWhiteSpace(index.FilterDefinition))
+            {
+                builder.Append('\n')
+                    .Append("-- Index ").Append(SchemaFormat.CommentText(Quote(index.Name)))
+                    .Append(" is filtered, and this login may not see its filter, so it is not scripted.\n");
+                continue;
+            }
+
+            builder.Append('\n').Append(IndexStatement(name, index)).Append('\n');
+        }
 
         foreach (var foreignKey in table.ForeignKeys)
         {
             builder.Append('\n').Append(ForeignKeyStatement(name, foreignKey)).Append("\nGO\n");
+
+            if (foreignKey.IsDisabled)
+            {
+                builder.Append(NoCheck(name, foreignKey.Name)).Append('\n');
+            }
         }
 
-        foreach (var index in table.Indexes.Where(i => !i.IsPrimaryKey && !i.IsUniqueConstraint))
+        foreach (var index in indexes.Where(i => i.IsDisabled && IsScripted(i)))
         {
-            builder.Append('\n').Append(IndexStatement(name, index)).Append('\n');
+            builder.Append('\n').Append("ALTER INDEX ").Append(Quote(index.Name)).Append(" ON ").Append(name)
+                .Append(" DISABLE;\nGO\n");
         }
 
         return builder.ToString();
+    }
+
+    /// <summary>False for an index the script leaves out: one on graph columns, or one whose filter is hidden.</summary>
+    private static bool IsScripted(IndexModel index) =>
+        !index.MemberColumns.Concat(index.IncludedColumns).Any(c => c.IsGraphInternal) &&
+        !(index.HasFilter && string.IsNullOrWhiteSpace(index.FilterDefinition));
+
+    private static void AddTableNotes(TableModel table, List<string> notes)
+    {
+        if (table.Temporal == TemporalKind.History && table.TemporalPartner is { } versioned)
+        {
+            var owner = QualifiedName(versioned.Owner, versioned.Name);
+            notes.Add($"this is the history table of {owner}. Creating {owner} with system versioning creates it " +
+                      "when it does not exist, so this script is needed only to create it ahead of time.");
+        }
+
+        if (table.Features.HasFlag(TableFeatures.MemoryOptimized))
+        {
+            notes.Add("this is a memory-optimized table. Its MEMORY_OPTIMIZED and DURABILITY options are not " +
+                      "scripted, so this script creates a disk-based table.");
+        }
+
+        if (table.Features.HasFlag(TableFeatures.Ledger))
+        {
+            notes.Add("this is a ledger table. The LEDGER option and its ledger columns are not scripted, so " +
+                      "this script creates an ordinary table.");
+        }
+
+        if (table.Features.HasFlag(TableFeatures.GraphEdge))
+        {
+            notes.Add("edge constraints of this edge table are not scripted.");
+        }
     }
 
     /// <summary>One column as it appears inside <c>CREATE TABLE</c>.</summary>
@@ -97,28 +266,66 @@ public static class CreateTableScriptBuilder
             return text.ToString();
         }
 
+        if (column.IsColumnSet)
+        {
+            // A column set is always a nullable xml column and takes no other options.
+            return text.Append(" xml COLUMN_SET FOR ALL_SPARSE_COLUMNS").ToString();
+        }
+
         text.Append(' ').Append(DeclaredType(column));
+
+        if (column.IsFileStream)
+        {
+            text.Append(" FILESTREAM");
+        }
 
         if (!string.IsNullOrWhiteSpace(column.Collation))
         {
             text.Append(" COLLATE ").Append(column.Collation);
         }
 
+        if (column.IsSparse)
+        {
+            text.Append(" SPARSE");
+        }
+
+        if (!string.IsNullOrWhiteSpace(column.MaskingFunction))
+        {
+            text.Append(" MASKED WITH (FUNCTION = ").Append(MaskingLiteral(column.MaskingFunction)).Append(')');
+        }
+
+        if (column.GeneratedAlways is GeneratedAlwaysKind.RowStart or GeneratedAlwaysKind.RowEnd)
+        {
+            text.Append(" GENERATED ALWAYS AS ROW ")
+                .Append(column.GeneratedAlways == GeneratedAlwaysKind.RowStart ? "START" : "END");
+
+            if (column.IsHidden)
+            {
+                text.Append(" HIDDEN");
+            }
+        }
+
         if (column.IsIdentity)
         {
             text.Append(" IDENTITY");
 
-            if (column.IdentitySeed is { } seed && column.IdentityIncrement is { } increment)
+            if (IsWholeNumber(column.IdentitySeed) && IsWholeNumber(column.IdentityIncrement))
             {
-                text.Append('(')
-                    .Append(seed.ToString("0", CultureInfo.InvariantCulture))
-                    .Append(',')
-                    .Append(increment.ToString("0", CultureInfo.InvariantCulture))
-                    .Append(')');
+                text.Append('(').Append(column.IdentitySeed).Append(',').Append(column.IdentityIncrement).Append(')');
+            }
+
+            if (column.IdentityNotForReplication)
+            {
+                text.Append(" NOT FOR REPLICATION");
             }
         }
 
         text.Append(column.AllowDbNull ? " NULL" : " NOT NULL");
+
+        if (column.IsRowGuidColumn)
+        {
+            text.Append(" ROWGUIDCOL");
+        }
 
         if (!string.IsNullOrWhiteSpace(column.DefaultValue))
         {
@@ -135,19 +342,28 @@ public static class CreateTableScriptBuilder
 
     /// <summary>
     /// The type as it is declared. Unlike the browser's short form, this keeps the fractional
-    /// seconds precision of <c>datetime2</c>, <c>datetimeoffset</c> and <c>time</c>, so the
-    /// script recreates the column exactly.
+    /// seconds precision of <c>datetime2</c>, <c>datetimeoffset</c> and <c>time</c>, the schema of
+    /// a user-defined type, and the schema collection of typed xml, so the script recreates the
+    /// column exactly.
     /// </summary>
     internal static string DeclaredType(ColumnModel column)
     {
+        if (column.UserTypeSchema is { Length: > 0 } typeSchema)
+        {
+            // An alias or CLR type carries its own length and precision.
+            return QualifiedName(typeSchema, column.NativeType);
+        }
+
         var native = column.NativeType.ToLowerInvariant();
 
         return native switch
         {
             "datetime2" or "datetimeoffset" or "time" =>
-                $"{native}({column.Scale.ToString(CultureInfo.InvariantCulture)})",
+                $"{native}({column.Scale.ToString(System.Globalization.CultureInfo.InvariantCulture)})",
             "float" when column.Precision is > 0 and < 53 =>
-                $"float({column.Precision.ToString(CultureInfo.InvariantCulture)})",
+                $"float({column.Precision.ToString(System.Globalization.CultureInfo.InvariantCulture)})",
+            "xml" when column is { XmlCollectionSchema: { Length: > 0 } schema, XmlCollectionName: { Length: > 0 } collection } =>
+                $"xml({(column.IsXmlDocument ? "DOCUMENT" : "CONTENT")} {QualifiedName(schema, collection)})",
             _ => SchemaFormat.SqlType(column)
         };
     }
@@ -173,6 +389,11 @@ public static class CreateTableScriptBuilder
         if (foreignKey.UpdateAction != ReferentialAction.NoAction)
         {
             text.Append('\n').Append(Indent).Append("ON UPDATE ").Append(Describe(foreignKey.UpdateAction));
+        }
+
+        if (foreignKey.NotForReplication)
+        {
+            text.Append('\n').Append(Indent).Append("NOT FOR REPLICATION");
         }
 
         return text.Append(';').ToString();
@@ -206,7 +427,7 @@ public static class CreateTableScriptBuilder
         // scripting them as a plain index would produce something wrong.
         if (index.TypeDescription is { } type && type is not ("CLUSTERED" or "NONCLUSTERED"))
         {
-            return $"-- Index {Quote(index.Name)} ({type.ToLowerInvariant()}) is not scripted here.";
+            return $"-- Index {SchemaFormat.CommentText(Quote(index.Name))} ({type.ToLowerInvariant()}) is not scripted here.";
         }
 
         var text = new StringBuilder("CREATE ");
@@ -231,8 +452,15 @@ public static class CreateTableScriptBuilder
             text.Append(" WHERE ").Append(index.FilterDefinition);
         }
 
-        return text.Append(";\nGO").ToString();
+        return text.Append(IndexOptions(index)).Append(";\nGO").ToString();
     }
+
+    /// <summary>The <c>WITH (...)</c> options that change behaviour rather than storage.</summary>
+    private static string IndexOptions(IndexModel? index) =>
+        index is { IgnoreDuplicateKeys: true } ? " WITH (IGNORE_DUP_KEY = ON)" : string.Empty;
+
+    private static string NoCheck(string tableName, string constraintName) =>
+        $"ALTER TABLE {tableName} NOCHECK CONSTRAINT {Quote(constraintName)};\nGO";
 
     /// <summary>
     /// <c> CLUSTERED</c> or <c> NONCLUSTERED</c> when the backing index is known; otherwise
@@ -259,6 +487,8 @@ public static class CreateTableScriptBuilder
         ReferentialAction.SetDefault => "SET DEFAULT",
         _ => "NO ACTION"
     };
+
+    private static bool IsWholeNumber(string? value) => value is not null && WholeNumber().IsMatch(value);
 
     /// <summary>
     /// The catalog keeps defaults, checks and computed expressions wrapped in parentheses.
@@ -299,4 +529,38 @@ public static class CreateTableScriptBuilder
 
     /// <summary>Brackets an identifier, doubling any closing bracket inside it.</summary>
     internal static string Quote(string identifier) => "[" + identifier.Replace("]", "]]", StringComparison.Ordinal) + "]";
+
+    /// <summary>
+    /// The catalog keeps a masking function as it appeared inside its string literal, quotes
+    /// already doubled, so it goes back in as it is. A stray single quote, which the catalog
+    /// never produces, is doubled so it cannot end the literal.
+    /// </summary>
+    private static string MaskingLiteral(string function) =>
+        "'" + (QuotesArePaired(function) ? function : function.Replace("'", "''", StringComparison.Ordinal)) + "'";
+
+    private static bool QuotesArePaired(string value)
+    {
+        var run = 0;
+
+        foreach (var c in value)
+        {
+            if (c == '\'')
+            {
+                run++;
+                continue;
+            }
+
+            if (run % 2 != 0)
+            {
+                return false;
+            }
+
+            run = 0;
+        }
+
+        return run % 2 == 0;
+    }
+
+    [GeneratedRegex(@"^-?[0-9]+$", RegexOptions.CultureInvariant)]
+    private static partial Regex WholeNumber();
 }

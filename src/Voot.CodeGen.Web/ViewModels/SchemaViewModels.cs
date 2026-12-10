@@ -33,6 +33,9 @@ public sealed record SchemaViewModel
     /// <summary>The open tab: <see cref="SchemaTab.Tables"/> or <see cref="SchemaTab.Timeline"/>.</summary>
     public string ActiveTab { get; init; } = SchemaTab.Tables;
 
+    /// <summary>The schema page's own address for this view, selection and filter included.</summary>
+    public string? SchemaUrl { get; init; }
+
     /// <summary>The CREATE TABLE script and stored procedures of each selected table, in order.</summary>
     public IReadOnlyList<TableScripts> TableScripts { get; init; } = [];
 

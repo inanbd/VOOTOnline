@@ -93,13 +93,96 @@ public static partial class SqlScriptInspector
             }
         }
 
+        // Where each sp_rename call's arguments start, so a call found both ways counts once.
+        var renames = new HashSet<int>();
+
         foreach (Match match in RenameCall().Matches(code))
         {
-            found.AddRange(ReadRename(script, match.Index + match.Length));
+            var position = match.Index + match.Length;
+
+            if (renames.Add(position))
+            {
+                found.AddRange(ReadRename(script, position));
+            }
+        }
+
+        // A bracketed name, as in EXEC [sys].[sp_rename], is masked out above; read the name
+        // after each EXEC instead.
+        foreach (Match match in ExecuteCall().Matches(code))
+        {
+            var position = match.Index + match.Length;
+            var procedure = ReadMultipartName(script, ref position);
+
+            if (procedure.Count > 0 &&
+                procedure[^1].Equals("sp_rename", StringComparison.OrdinalIgnoreCase) &&
+                (procedure.Count == 1 || procedure[^2].Length == 0 || procedure[^2].Equals("sys", StringComparison.OrdinalIgnoreCase)) &&
+                renames.Add(position))
+            {
+                found.AddRange(ReadRename(script, position));
+            }
+        }
+
+        foreach (Match match in AlterSchema().Matches(code))
+        {
+            found.AddRange(ReadTransfer(script, match.Index + match.Length));
         }
 
         return found;
     }
+
+    /// <summary>
+    /// The object an <c>ALTER SCHEMA target TRANSFER [OBJECT::]name</c> moves, under its old and
+    /// its new name. Neither is certain to be a table, so neither is reported as gone.
+    /// </summary>
+    private static IEnumerable<TableReference> ReadTransfer(string script, int position)
+    {
+        var target = ReadMultipartName(script, ref position);
+
+        if (target.Count != 1 || target[0].Length == 0)
+        {
+            yield break;
+        }
+
+        var i = SkipTrivia(script, position);
+
+        if (!KeywordAt(script, i, "TRANSFER"))
+        {
+            yield break;
+        }
+
+        i = SkipTrivia(script, i + "TRANSFER".Length);
+
+        // TYPE:: and XML SCHEMA COLLECTION:: move other kinds of object.
+        if (KeywordAt(script, i, "TYPE") || KeywordAt(script, i, "XML"))
+        {
+            yield break;
+        }
+
+        if (KeywordAt(script, i, "OBJECT"))
+        {
+            var colons = SkipTrivia(script, i + "OBJECT".Length);
+
+            if (colons + 1 < script.Length && script[colons] == ':' && script[colons + 1] == ':')
+            {
+                i = colons + 2;
+            }
+        }
+
+        var moved = ReadMultipartName(script, ref i);
+
+        if (moved.Count == 0 || moved[^1].Length == 0)
+        {
+            yield break;
+        }
+
+        yield return new TableReference(moved.Count >= 2 ? NullIfEmpty(moved[^2]) : null, moved[^1], false);
+        yield return new TableReference(target[0], moved[^1], false);
+    }
+
+    private static bool KeywordAt(string script, int i, string keyword) =>
+        i + keyword.Length <= script.Length &&
+        string.Compare(script, i, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase) == 0 &&
+        (i + keyword.Length == script.Length || !IsIdentifierPart(script[i + keyword.Length]));
 
     /// <summary>
     /// The tables an <c>sp_rename</c> call touches: the table owning a renamed column or index,
@@ -478,4 +561,10 @@ public static partial class SqlScriptInspector
 
     [GeneratedRegex(@"\G(?<name>@[\w@#$]+)\s*=", RegexOptions.CultureInvariant)]
     private static partial Regex ParameterAssignment();
+
+    [GeneratedRegex(@"(?<![\w@#$])EXEC(?:UTE)?(?![\w@#$])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ExecuteCall();
+
+    [GeneratedRegex(@"(?<![\w@#$])ALTER\s+SCHEMA(?![\w@#$])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex AlterSchema();
 }

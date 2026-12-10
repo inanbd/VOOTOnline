@@ -242,8 +242,8 @@
                 <span class="tracker-actions">
                     <button type="button" class="btn btn-outline-secondary btn-sm"
                             data-sample-for="__dev__" data-sample-title="Pending for development (@devPending change(s))"
-                            data-sample-alt="@(Model.DevPending?.CanAppendProcedures == true ? "__dev_procs__" : null)"
-                            data-sample-alt-label="@ProcedureOptionLabel(Model.DevPending)">
+                            data-sample-append="@(Model.DevPending?.CanAppendProcedures == true ? "__dev_procs__" : null)"
+                            data-sample-append-label="@ProcedureOptionLabel(Model.DevPending)">
                         Dev script
                         <span class="count-badge @(devPending > 0 ? "count-due" : "")">@devPending</span>
                     </button>
@@ -266,8 +266,8 @@
 
                     <button type="button" class="btn btn-outline-secondary btn-sm"
                             data-sample-for="__prod__" data-sample-title="Pending for production (@prodPending change(s))"
-                            data-sample-alt="@(Model.ProductionPending?.CanAppendProcedures == true ? "__prod_procs__" : null)"
-                            data-sample-alt-label="@ProcedureOptionLabel(Model.ProductionPending)">
+                            data-sample-append="@(Model.ProductionPending?.CanAppendProcedures == true ? "__prod_procs__" : null)"
+                            data-sample-append-label="@ProcedureOptionLabel(Model.ProductionPending)">
                         Production script
                         <span class="count-badge @(prodPending > 0 ? "count-due" : "")">@prodPending</span>
                     </button>
@@ -699,7 +699,7 @@
 
 @* Payloads for the modal. Rendered as escaped text and read back with textContent, so a
    table name, column name or script cannot break out of the markup. *@
-<div class="d-none" id="sample-store">
+<div class="d-none" id="sample-store" data-schema-url="@Model.SchemaUrl">
     @for (var i = 0; i < Model.TableScripts.Count; i++)
     {
         <pre data-sample="@($"insert-{i}")">@SampleInsertBuilder.Build(Model.TableScripts[i].Table)</pre>
@@ -711,17 +711,17 @@
     @if (Model.DevPending is { } devScript)
     {
         <pre data-sample="__dev__">@devScript.Sql</pre>
-        if (devScript.SqlWithProcedures is { } devWithProcedures)
+        if (devScript.ProcedureSection is { } devProcedures)
         {
-            <pre data-sample="__dev_procs__">@devWithProcedures</pre>
+            <pre data-sample="__dev_procs__">@devProcedures</pre>
         }
     }
     @if (Model.ProductionPending is { } prodScript)
     {
         <pre data-sample="__prod__">@prodScript.Sql</pre>
-        if (prodScript.SqlWithProcedures is { } prodWithProcedures)
+        if (prodScript.ProcedureSection is { } prodProcedures)
         {
-            <pre data-sample="__prod_procs__">@prodWithProcedures</pre>
+            <pre data-sample="__prod_procs__">@prodProcedures</pre>
         }
     }
 </div>
@@ -789,6 +789,19 @@
                 return false;
             }
         }
+
+        // After Run SQL the address is the POST's. Swap in the schema page's own, so a reload or
+        // a copied link opens this view instead of failing or repeating the POST.
+        (function () {
+            const store = document.getElementById('sample-store');
+            const canonical = store && store.dataset.schemaUrl;
+            if (!canonical) { return; }
+
+            const target = new URL(canonical, window.location.href);
+            if (target.pathname !== window.location.pathname) {
+                history.replaceState(null, '', target);
+            }
+        })();
 
         // Keeps the open tab and the timeline filter in the address, so a reload or a shared
         // link opens the same view. An empty value removes the parameter.
@@ -921,8 +934,8 @@
             });
         })();
 
-        // The script modal, with copy-to-clipboard. A button may offer an alternative payload —
-        // the pending scripts with the changed tables' stored procedures appended — behind a
+        // The script modal, with copy-to-clipboard. A button may offer a second payload to
+        // append — the changed tables' stored procedures after a pending script — behind a
         // checkbox in the dialog.
         (function () {
             const modalEl = document.getElementById('sample-modal');
@@ -943,9 +956,10 @@
 
             let current = null;
 
-            function show(key) {
+            function show(key, appendKey) {
                 const source = payload(key);
-                sqlEl.textContent = source ? source.textContent : '';
+                const appended = appendKey ? payload(appendKey) : null;
+                sqlEl.textContent = (source ? source.textContent : '') + (appended ? appended.textContent : '');
                 statusEl.textContent = '';
             }
 
@@ -956,10 +970,10 @@
                     current = button;
                     titleEl.textContent = button.dataset.sampleTitle || 'Sample insert';
 
-                    const alternative = button.dataset.sampleAlt;
-                    option.hidden = !(alternative && payload(alternative));
+                    const append = button.dataset.sampleAppend;
+                    option.hidden = !(append && payload(append));
                     optionInput.checked = false;
-                    optionLabel.textContent = button.dataset.sampleAltLabel || '';
+                    optionLabel.textContent = button.dataset.sampleAppendLabel || '';
 
                     show(button.dataset.sampleFor);
                     modal.show();
@@ -968,7 +982,7 @@
 
             optionInput.addEventListener('change', function () {
                 if (!current) { return; }
-                show(optionInput.checked ? current.dataset.sampleAlt : current.dataset.sampleFor);
+                show(current.dataset.sampleFor, optionInput.checked ? current.dataset.sampleAppend : null);
             });
 
             document.getElementById('sample-copy').addEventListener('click', async function () {

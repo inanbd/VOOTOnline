@@ -22,6 +22,28 @@ public static class SchemaFormat
     };
 
     /// <summary>
+    /// Text made safe to put after <c>--</c> on one line of a script: line breaks and other
+    /// control characters become spaces. SQL Server keeps line breaks in bracketed names, and
+    /// one inside a comment would end it and turn the rest of the name into code.
+    /// </summary>
+    public static string CommentText(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return string.Empty;
+        }
+
+        return string.Create(text.Length, text, static (span, source) =>
+        {
+            for (var i = 0; i < source.Length; i++)
+            {
+                var c = source[i];
+                span[i] = char.IsControl(c) || c is '\u2028' or '\u2029' ? ' ' : c;
+            }
+        });
+    }
+
+    /// <summary>
     /// A column's type as it would be declared, e.g. <c>nvarchar(50)</c>, <c>nvarchar(max)</c>
     /// or <c>decimal(18, 2)</c>.
     /// </summary>

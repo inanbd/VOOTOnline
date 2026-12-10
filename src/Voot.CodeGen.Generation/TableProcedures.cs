@@ -57,6 +57,42 @@ public static partial class TableProcedures
         return [.. table.Columns.Where(c => !Naming.SqlTypeMap.IsKnown(c.NativeType))];
     }
 
+    /// <summary>
+    /// Why the generated procedures would not run as written for this table, or null. The
+    /// emitter writes names into brackets, string literals and parameter names without escaping
+    /// them, so a schema, table or column name holding <c>]</c>, a quote or a line break — or a
+    /// column name that cannot follow <c>@</c> — would produce broken SQL, or SQL that does
+    /// something else. Such tables are left out here rather than put into a deployment script.
+    /// </summary>
+    public static string? NamesItCannotQuote(TableModel table)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+
+        var names = new List<string>();
+
+        if (!IsQuotable(table.Owner))
+        {
+            names.Add($"schema {table.Owner}");
+        }
+
+        if (!IsQuotable(table.Name))
+        {
+            names.Add($"table {table.Name}");
+        }
+
+        names.AddRange(table.Columns
+            .Where(c => !ParameterName().IsMatch(c.Name))
+            .Select(c => $"column {c.Name}"));
+
+        return names.Count == 0
+            ? null
+            : $"the generated SQL cannot use the name(s) {string.Join(", ", names)} as written; " +
+              "names need to be letters, digits, _, @, # or $";
+    }
+
+    private static bool IsQuotable(string name) =>
+        !name.Any(c => c is ']' or '\'' or '\u2028' or '\u2029' || char.IsControl(c));
+
     /// <param name="database">The whole schema, as the generator sees it.</param>
     /// <param name="table">The table to generate procedures for.</param>
     /// <param name="settings">The project's settings; they decide which procedures exist and how they are named.</param>
@@ -66,7 +102,7 @@ public static partial class TableProcedures
         ArgumentNullException.ThrowIfNull(table);
         ArgumentNullException.ThrowIfNull(settings);
 
-        if (SkipReason(table) is { } reason)
+        if ((SkipReason(table) ?? NamesItCannotQuote(table)) is { } reason)
         {
             return new TableProcedureScript(table, null, [], reason);
         }
@@ -94,4 +130,8 @@ public static partial class TableProcedures
 
     [GeneratedRegex(@"^CREATE PROCEDURE (?<name>.+?)\s*$", RegexOptions.Multiline | RegexOptions.CultureInvariant)]
     private static partial Regex CreateProcedure();
+
+    /// <summary>What may follow <c>@</c> in a T-SQL variable name.</summary>
+    [GeneratedRegex(@"^[\p{L}\p{Mn}\p{Mc}\p{Nd}_@#$]+$", RegexOptions.CultureInvariant)]
+    private static partial Regex ParameterName();
 }

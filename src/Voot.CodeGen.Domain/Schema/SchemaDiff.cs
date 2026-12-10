@@ -13,6 +13,12 @@ public sealed record TableDiff(
     IReadOnlyList<ColumnModel> RemovedColumns,
     IReadOnlyList<ColumnChange> ChangedColumns)
 {
+    /// <summary>
+    /// The table's schema. Two tables of the same name can live in different schemas, so the
+    /// name alone does not say which one changed.
+    /// </summary>
+    public string? Owner { get; init; }
+
     public bool HasChanges =>
         AddedColumns.Count > 0 || RemovedColumns.Count > 0 || ChangedColumns.Count > 0;
 }

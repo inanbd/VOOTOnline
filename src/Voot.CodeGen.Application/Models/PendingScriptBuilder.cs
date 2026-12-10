@@ -32,7 +32,7 @@ public static class PendingScriptBuilder
         builder.Append("-- ").Append(new string('=', 68)).Append('\n');
         builder.Append("-- Pending for ").Append(label).Append(": ")
             .Append(pending.Count).Append(pending.Count == 1 ? " change" : " changes").Append('\n');
-        builder.Append("-- Project: ").Append(projectName).Append('\n');
+        builder.Append("-- Project: ").Append(SchemaFormat.CommentText(projectName)).Append('\n');
         builder.Append("-- Generated: ")
             .Append(generatedUtc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture))
             .Append(" UTC\n");
@@ -56,19 +56,19 @@ public static class PendingScriptBuilder
 
             if (!string.IsNullOrWhiteSpace(change.SubmittedByUserName))
             {
-                builder.Append(" by ").Append(change.SubmittedByUserName);
+                builder.Append(" by ").Append(SchemaFormat.CommentText(change.SubmittedByUserName));
             }
 
             builder.Append('\n');
 
             if (!string.IsNullOrWhiteSpace(change.Title))
             {
-                builder.Append("-- ").Append(change.Title).Append('\n');
+                builder.Append("-- ").Append(SchemaFormat.CommentText(change.Title)).Append('\n');
             }
 
             if (!string.IsNullOrWhiteSpace(change.StructureSummary))
             {
-                builder.Append("-- ").Append(change.StructureSummary).Append('\n');
+                builder.Append("-- ").Append(SchemaFormat.CommentText(change.StructureSummary)).Append('\n');
             }
 
             builder.Append("-- ---------------------------------------------------------------\n");
@@ -128,21 +128,21 @@ public static class PendingScriptBuilder
 
         foreach (var script in generated)
         {
-            builder.Append("--   ").Append(script.Table.QualifiedName)
+            builder.Append("--   ").Append(SchemaFormat.CommentText(script.Table.QualifiedName))
                 .Append(" (").Append(script.ProcedureNames.Count)
                 .Append(script.ProcedureNames.Count == 1 ? " procedure)" : " procedures)").Append('\n');
         }
 
         foreach (var skipped in scripts.Where(s => !s.HasScript))
         {
-            builder.Append("-- No procedures for ").Append(skipped.Table.QualifiedName)
-                .Append(": ").Append(skipped.SkipReason).Append(".\n");
+            builder.Append("-- No procedures for ").Append(SchemaFormat.CommentText(skipped.Table.QualifiedName))
+                .Append(": ").Append(SchemaFormat.CommentText(skipped.SkipReason)).Append(".\n");
         }
 
         if (tables.Missing.Count > 0)
         {
             builder.Append("-- Not in the database any more (dropped or renamed), so nothing is generated for: ")
-                .Append(string.Join(", ", tables.Missing)).Append(".\n")
+                .Append(SchemaFormat.CommentText(string.Join(", ", tables.Missing))).Append(".\n")
                 .Append("-- Drop their procedures by hand if they are no longer needed.\n");
         }
 

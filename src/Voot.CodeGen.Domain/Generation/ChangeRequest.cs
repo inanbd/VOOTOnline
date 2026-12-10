@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace Voot.CodeGen.Domain.Generation;
 
 /// <summary>
@@ -46,26 +48,50 @@ public sealed class ChangeRequest
     public string? StructureSummary { get; set; }
 
     /// <summary>
-    /// The tables the change added, altered or dropped, as schema-qualified keys
-    /// (<c>owner.name</c>), one per line. Recorded when the change is applied, from a comparison
-    /// of the schema before and after. Null when it was not recorded — changes applied before
-    /// this was captured — and empty when the change touched no table.
+    /// The tables the change added, altered or dropped, as a JSON array of schema-qualified keys
+    /// (<c>owner.name</c>). JSON keeps every key exact, including names with leading or trailing
+    /// spaces or line breaks. Recorded when the change is applied, from a comparison of the
+    /// schema before and after. Null when it was not recorded — changes applied before this was
+    /// captured — and an empty array when the change touched no table.
     /// </summary>
     public string? AffectedTables { get; set; }
 
-    /// <summary>The recorded table keys, or null when none were recorded.</summary>
-    public IReadOnlyList<string>? AffectedTableKeys => AffectedTables is null
-        ? null
-        : AffectedTables.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    /// <summary>
+    /// The recorded table keys, or null when none were recorded or the stored value cannot be
+    /// read; callers then fall back to reading the script.
+    /// </summary>
+    public IReadOnlyList<string>? AffectedTableKeys
+    {
+        get
+        {
+            if (AffectedTables is null)
+            {
+                return null;
+            }
+
+            try
+            {
+                return JsonSerializer.Deserialize<string[]>(AffectedTables) is { } keys
+                    ? [.. keys.Where(k => !string.IsNullOrEmpty(k))]
+                    : null;
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+    }
 
     /// <summary>Records the table keys the change touched; an empty sequence records "none".</summary>
     public void SetAffectedTables(IEnumerable<string> tableKeys)
     {
         ArgumentNullException.ThrowIfNull(tableKeys);
 
-        AffectedTables = string.Join('\n', tableKeys
-            .Where(k => !string.IsNullOrWhiteSpace(k))
-            .Distinct(StringComparer.OrdinalIgnoreCase));
+        // Exact comparison: a case-sensitive database can hold both dbo.A and dbo.a.
+        AffectedTables = JsonSerializer.Serialize(tableKeys
+            .Where(k => !string.IsNullOrEmpty(k))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray());
     }
 
     // ---- deployment trackers ----

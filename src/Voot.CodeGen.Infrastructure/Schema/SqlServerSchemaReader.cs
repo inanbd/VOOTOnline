@@ -64,13 +64,15 @@ public sealed class SqlServerSchemaReader : ISchemaReader
         await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
 
-        var columns = await ReadColumnsAsync(connection, cancellationToken);
+        var features = await ReadCatalogFeaturesAsync(connection, cancellationToken);
+        var columns = await ReadColumnsAsync(connection, features, cancellationToken);
         var primaryKeys = await ReadPrimaryKeysAsync(connection, cancellationToken);
         var foreignKeys = await ReadForeignKeysAsync(connection, cancellationToken);
         var indexes = await ReadIndexesAsync(connection, cancellationToken);
         var checks = await ReadCheckConstraintsAsync(connection, cancellationToken);
+        var options = await ReadTableOptionsAsync(connection, features, cancellationToken);
 
-        var tables = BuildTables(columns, primaryKeys, foreignKeys, indexes, checks);
+        var tables = BuildTables(columns, primaryKeys, foreignKeys, indexes, checks, options);
 
         return new DatabaseModel
         {
@@ -84,29 +86,76 @@ public sealed class SqlServerSchemaReader : ISchemaReader
     private sealed record ColumnRow(
         string SchemaName, string TableName, string ColumnName, int Ordinal, string NativeType,
         int MaxLength, byte Precision, byte Scale, bool IsNullable, bool IsIdentity, bool IsComputed,
-        string? DefaultValue, string? DefaultConstraintName, decimal? IdentitySeed, decimal? IdentityIncrement,
-        string? ComputedDefinition, bool IsPersisted, string? Collation);
+        string? DefaultValue, string? DefaultConstraintName, string? IdentitySeed, string? IdentityIncrement,
+        bool IdentityNotForReplication, string? ComputedDefinition, bool IsPersisted, string? Collation,
+        string? UserTypeSchema, string? XmlCollectionSchema, string? XmlCollectionName, bool IsXmlDocument,
+        bool IsSparse, bool IsColumnSet, bool IsRowGuidColumn, bool IsFileStream, string? MaskingFunction,
+        int GeneratedAlways, bool IsHidden, bool IsEncrypted, bool IsGraphInternal);
+
+    /// <summary>
+    /// Which newer catalog columns this server has, so one reader works from SQL Server 2012
+    /// up: system versioning, masking and Always Encrypted (2016), graph tables (2017),
+    /// ledger tables (2022) and memory-optimized tables (2014).
+    /// </summary>
+    private sealed record CatalogFeatures(bool Temporal, bool Graph, bool Ledger, bool MemoryOptimized);
+
+    private sealed record TableOptionsRow(
+        string SchemaName, string TableName, int TemporalType, string? PartnerSchema, string? PartnerTable,
+        string? PeriodStart, string? PeriodEnd, bool IsMemoryOptimized, bool IsNode, bool IsEdge, bool IsLedger);
 
     private sealed record KeyRow(string SchemaName, string TableName, string ConstraintName, string ColumnName, int Ordinal);
 
     private sealed record ForeignKeyRow(
         string ConstraintName, string SchemaName, string TableName, string ColumnName,
         string ReferencedSchema, string ReferencedTable, string ReferencedColumn, int Ordinal,
-        int DeleteAction, int UpdateAction);
+        int DeleteAction, int UpdateAction, bool NotForReplication, bool IsDisabled);
 
     private sealed record IndexRow(
         string SchemaName, string TableName, string IndexName, string ColumnName, int Ordinal,
         bool IsUnique, bool IsPrimaryKey, bool IsClustered, bool IsIncluded, bool IsDescending,
-        int ColumnPosition, bool IsUniqueConstraint, string? FilterDefinition, string TypeDescription);
+        int ColumnPosition, bool IsUniqueConstraint, string? FilterDefinition, string TypeDescription,
+        bool HasFilter, bool IgnoreDuplicateKeys, bool IsDisabled);
 
-    private sealed record CheckRow(string SchemaName, string TableName, string ConstraintName, string Definition);
+    // Definition is null when the login may not see definitions (no VIEW DEFINITION).
+    private sealed record CheckRow(
+        string SchemaName, string TableName, string ConstraintName, string? Definition,
+        bool NotForReplication, bool IsDisabled);
 
     // ---- queries --------------------------------------------------------------------
 
-    private static async Task<List<ColumnRow>> ReadColumnsAsync(SqlConnection connection, CancellationToken ct)
+    private static async Task<CatalogFeatures> ReadCatalogFeaturesAsync(SqlConnection connection, CancellationToken ct)
     {
-        // max_length is in bytes; nchar/nvarchar report double their character length, and -1 means MAX.
         const string sql = """
+            SELECT
+                CAST(CASE WHEN COL_LENGTH('sys.columns', 'generated_always_type') IS NULL THEN 0 ELSE 1 END AS bit) AS Temporal,
+                CAST(CASE WHEN COL_LENGTH('sys.columns', 'graph_type') IS NULL THEN 0 ELSE 1 END AS bit)            AS Graph,
+                CAST(CASE WHEN COL_LENGTH('sys.tables', 'ledger_type') IS NULL THEN 0 ELSE 1 END AS bit)            AS Ledger,
+                CAST(CASE WHEN COL_LENGTH('sys.tables', 'is_memory_optimized') IS NULL THEN 0 ELSE 1 END AS bit)    AS MemoryOptimized;
+            """;
+
+        return await connection.QuerySingleAsync<CatalogFeatures>(new CommandDefinition(sql, cancellationToken: ct));
+    }
+
+    private static async Task<List<ColumnRow>> ReadColumnsAsync(
+        SqlConnection connection, CatalogFeatures features, CancellationToken ct)
+    {
+        // Columns newer servers have, or a constant on older ones.
+        var generatedAlways = features.Temporal ? "CAST(c.generated_always_type AS int)" : "0";
+        var isHidden = features.Temporal ? "c.is_hidden" : "CAST(0 AS bit)";
+        var maskingFunction = features.Temporal ? "mc.masking_function" : "CAST(NULL AS nvarchar(4000))";
+        var maskedJoin = features.Temporal
+            ? "LEFT JOIN sys.masked_columns mc ON mc.object_id = c.object_id AND mc.column_id = c.column_id"
+            : string.Empty;
+        var isEncrypted = features.Temporal
+            ? "CAST(CASE WHEN c.encryption_type IS NULL THEN 0 ELSE 1 END AS bit)"
+            : "CAST(0 AS bit)";
+        var isGraphInternal = features.Graph
+            ? "CAST(CASE WHEN c.graph_type IS NULL THEN 0 ELSE 1 END AS bit)"
+            : "CAST(0 AS bit)";
+
+        // max_length is in bytes; nchar/nvarchar report double their character length, and -1 means MAX.
+        // Identity seeds are read as text: a numeric(38, 0) identity can start beyond decimal's range.
+        var sql = $"""
             SELECT
                 s.name                                        AS SchemaName,
                 t.name                                        AS TableName,
@@ -125,8 +174,9 @@ public sealed class SqlServerSchemaReader : ISchemaReader
                 c.is_computed                                 AS IsComputed,
                 dc.definition                                 AS DefaultValue,
                 dc.name                                       AS DefaultConstraintName,
-                CAST(idc.seed_value AS decimal(38, 0))        AS IdentitySeed,
-                CAST(idc.increment_value AS decimal(38, 0))   AS IdentityIncrement,
+                CONVERT(varchar(50), idc.seed_value)          AS IdentitySeed,
+                CONVERT(varchar(50), idc.increment_value)     AS IdentityIncrement,
+                CAST(ISNULL(idc.is_not_for_replication, 0) AS bit) AS IdentityNotForReplication,
                 cc.definition                                 AS ComputedDefinition,
                 CAST(ISNULL(cc.is_persisted, 0) AS bit)       AS IsPersisted,
                 -- Only a collation that differs from the database's is worth declaring.
@@ -134,7 +184,20 @@ public sealed class SqlServerSchemaReader : ISchemaReader
                     WHEN c.collation_name IS NOT NULL
                      AND c.collation_name <> CONVERT(sysname, DATABASEPROPERTYEX(DB_NAME(), 'Collation'))
                     THEN c.collation_name
-                END                                           AS Collation
+                END                                           AS Collation,
+                CASE WHEN ty.is_user_defined = 1 THEN SCHEMA_NAME(ty.schema_id) END AS UserTypeSchema,
+                SCHEMA_NAME(xsc.schema_id)                    AS XmlCollectionSchema,
+                xsc.name                                      AS XmlCollectionName,
+                c.is_xml_document                             AS IsXmlDocument,
+                c.is_sparse                                   AS IsSparse,
+                c.is_column_set                               AS IsColumnSet,
+                c.is_rowguidcol                               AS IsRowGuidColumn,
+                c.is_filestream                               AS IsFileStream,
+                {maskingFunction} AS MaskingFunction,
+                {generatedAlways} AS GeneratedAlways,
+                {isHidden} AS IsHidden,
+                {isEncrypted} AS IsEncrypted,
+                {isGraphInternal} AS IsGraphInternal
             FROM sys.columns c
             INNER JOIN sys.tables t      ON t.object_id = c.object_id
             INNER JOIN sys.schemas s     ON s.schema_id = t.schema_id
@@ -142,11 +205,70 @@ public sealed class SqlServerSchemaReader : ISchemaReader
             LEFT JOIN sys.default_constraints dc ON dc.object_id = c.default_object_id
             LEFT JOIN sys.identity_columns idc   ON idc.object_id = c.object_id AND idc.column_id = c.column_id
             LEFT JOIN sys.computed_columns cc    ON cc.object_id = c.object_id AND cc.column_id = c.column_id
+            LEFT JOIN sys.xml_schema_collections xsc ON xsc.xml_collection_id = c.xml_collection_id AND c.xml_collection_id <> 0
+            {maskedJoin}
             WHERE t.is_ms_shipped = 0
             ORDER BY s.name, t.name, c.column_id;
             """;
 
         return [.. await connection.QueryAsync<ColumnRow>(new CommandDefinition(sql, cancellationToken: ct))];
+    }
+
+    private static async Task<List<TableOptionsRow>> ReadTableOptionsAsync(
+        SqlConnection connection, CatalogFeatures features, CancellationToken ct)
+    {
+        // Only tables with something special come back; on a server without these features
+        // nothing does.
+        if (!features.Temporal && !features.Graph && !features.Ledger && !features.MemoryOptimized)
+        {
+            return [];
+        }
+
+        var temporalType = features.Temporal ? "CAST(t.temporal_type AS int)" : "0";
+        var partnerSchema = features.Temporal ? "COALESCE(SCHEMA_NAME(ht.schema_id), SCHEMA_NAME(vt.schema_id))" : "CAST(NULL AS sysname)";
+        var partnerTable = features.Temporal ? "COALESCE(ht.name, vt.name)" : "CAST(NULL AS sysname)";
+        var periodStart = features.Temporal ? "ps.name" : "CAST(NULL AS sysname)";
+        var periodEnd = features.Temporal ? "pe.name" : "CAST(NULL AS sysname)";
+        var temporalJoins = features.Temporal
+            ? """
+              LEFT JOIN sys.tables ht  ON ht.object_id = t.history_table_id
+              LEFT JOIN sys.tables vt  ON vt.history_table_id = t.object_id
+              LEFT JOIN sys.periods p  ON p.object_id = t.object_id
+              LEFT JOIN sys.columns ps ON ps.object_id = p.object_id AND ps.column_id = p.start_column_id
+              LEFT JOIN sys.columns pe ON pe.object_id = p.object_id AND pe.column_id = p.end_column_id
+              """
+            : string.Empty;
+        var memoryOptimized = features.MemoryOptimized ? "t.is_memory_optimized" : "CAST(0 AS bit)";
+        var isNode = features.Graph ? "t.is_node" : "CAST(0 AS bit)";
+        var isEdge = features.Graph ? "t.is_edge" : "CAST(0 AS bit)";
+        var isLedger = features.Ledger ? "CAST(CASE WHEN t.ledger_type = 0 THEN 0 ELSE 1 END AS bit)" : "CAST(0 AS bit)";
+
+        var sql = $"""
+            SELECT *
+            FROM (
+                SELECT
+                    s.name                AS SchemaName,
+                    t.name                AS TableName,
+                    {temporalType}        AS TemporalType,
+                    {partnerSchema}       AS PartnerSchema,
+                    {partnerTable}        AS PartnerTable,
+                    {periodStart}         AS PeriodStart,
+                    {periodEnd}           AS PeriodEnd,
+                    {memoryOptimized}     AS IsMemoryOptimized,
+                    {isNode}              AS IsNode,
+                    {isEdge}              AS IsEdge,
+                    {isLedger}            AS IsLedger
+                FROM sys.tables t
+                INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+                {temporalJoins}
+                WHERE t.is_ms_shipped = 0
+            ) o
+            -- A period can exist without system versioning, and its columns need it declared.
+            WHERE o.TemporalType <> 0 OR o.PeriodStart IS NOT NULL
+               OR o.IsMemoryOptimized = 1 OR o.IsNode = 1 OR o.IsEdge = 1 OR o.IsLedger = 1;
+            """;
+
+        return [.. await connection.QueryAsync<TableOptionsRow>(new CommandDefinition(sql, cancellationToken: ct))];
     }
 
     private static async Task<List<KeyRow>> ReadPrimaryKeysAsync(SqlConnection connection, CancellationToken ct)
@@ -183,7 +305,9 @@ public sealed class SqlServerSchemaReader : ISchemaReader
                 rc.name        AS ReferencedColumn,
                 CAST(fkc.constraint_column_id AS int) AS Ordinal,
                 CAST(fk.delete_referential_action AS int) AS DeleteAction,
-                CAST(fk.update_referential_action AS int) AS UpdateAction
+                CAST(fk.update_referential_action AS int) AS UpdateAction,
+                fk.is_not_for_replication AS NotForReplication,
+                fk.is_disabled            AS IsDisabled
             FROM sys.foreign_keys fk
             INNER JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id
             INNER JOIN sys.tables t    ON t.object_id = fk.parent_object_id
@@ -216,13 +340,17 @@ public sealed class SqlServerSchemaReader : ISchemaReader
                 CAST(ic.index_column_id AS int)                AS ColumnPosition,
                 CAST(ISNULL(i.is_unique_constraint, 0) AS bit) AS IsUniqueConstraint,
                 i.filter_definition AS FilterDefinition,
-                i.type_desc         AS TypeDescription
+                i.type_desc         AS TypeDescription,
+                i.has_filter        AS HasFilter,
+                i.ignore_dup_key    AS IgnoreDuplicateKeys,
+                i.is_disabled       AS IsDisabled
             FROM sys.indexes i
             INNER JOIN sys.tables t         ON t.object_id = i.object_id
             INNER JOIN sys.schemas s        ON s.schema_id = t.schema_id
             INNER JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id
             INNER JOIN sys.columns c        ON c.object_id = ic.object_id AND c.column_id = ic.column_id
-            WHERE t.is_ms_shipped = 0 AND i.name IS NOT NULL
+            -- Hypothetical indexes are the tuning advisor's what-ifs, not real indexes.
+            WHERE t.is_ms_shipped = 0 AND i.name IS NOT NULL AND i.is_hypothetical = 0
             ORDER BY s.name, t.name, i.name, ic.key_ordinal, ic.index_column_id;
             """;
 
@@ -236,7 +364,9 @@ public sealed class SqlServerSchemaReader : ISchemaReader
                 s.name        AS SchemaName,
                 t.name        AS TableName,
                 ck.name       AS ConstraintName,
-                ck.definition AS Definition
+                ck.definition AS Definition,
+                ck.is_not_for_replication AS NotForReplication,
+                ck.is_disabled AS IsDisabled
             FROM sys.check_constraints ck
             INNER JOIN sys.tables t  ON t.object_id = ck.parent_object_id
             INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
@@ -254,7 +384,8 @@ public sealed class SqlServerSchemaReader : ISchemaReader
         List<KeyRow> keyRows,
         List<ForeignKeyRow> foreignKeyRows,
         List<IndexRow> indexRows,
-        List<CheckRow> checkRows)
+        List<CheckRow> checkRows,
+        List<TableOptionsRow> optionRows)
     {
         var primaryKeyColumns = keyRows
             .GroupBy(k => (k.SchemaName, k.TableName))
@@ -298,9 +429,23 @@ public sealed class SqlServerSchemaReader : ISchemaReader
                     DefaultConstraintName = c.DefaultConstraintName,
                     IdentitySeed = c.IsIdentity ? c.IdentitySeed : null,
                     IdentityIncrement = c.IsIdentity ? c.IdentityIncrement : null,
+                    IdentityNotForReplication = c.IdentityNotForReplication,
                     ComputedDefinition = c.ComputedDefinition,
                     IsPersisted = c.IsPersisted,
                     Collation = c.Collation,
+                    UserTypeSchema = c.UserTypeSchema,
+                    XmlCollectionSchema = c.XmlCollectionSchema,
+                    XmlCollectionName = c.XmlCollectionName,
+                    IsXmlDocument = c.IsXmlDocument,
+                    IsSparse = c.IsSparse,
+                    IsColumnSet = c.IsColumnSet,
+                    IsRowGuidColumn = c.IsRowGuidColumn,
+                    IsFileStream = c.IsFileStream,
+                    MaskingFunction = c.MaskingFunction,
+                    GeneratedAlways = (GeneratedAlwaysKind)c.GeneratedAlways,
+                    IsHidden = c.IsHidden,
+                    IsEncrypted = c.IsEncrypted,
+                    IsGraphInternal = c.IsGraphInternal,
                     TableName = c.TableName
                 })];
         }
@@ -349,6 +494,8 @@ public sealed class SqlServerSchemaReader : ISchemaReader
                         PrimaryKeyTableOwner = ordered[0].ReferencedSchema,
                         DeleteAction = (ReferentialAction)ordered[0].DeleteAction,
                         UpdateAction = (ReferentialAction)ordered[0].UpdateAction,
+                        NotForReplication = ordered[0].NotForReplication,
+                        IsDisabled = ordered[0].IsDisabled,
                         PrimaryKeyMemberColumns = [.. ordered
                             .Select(f => ResolveReferencedColumn(columnsByTable, f))
                             .Where(c => c is not null)
@@ -370,6 +517,9 @@ public sealed class SqlServerSchemaReader : ISchemaReader
                     IsUniqueConstraint = g.First().IsUniqueConstraint,
                     FilterDefinition = g.First().FilterDefinition,
                     TypeDescription = g.First().TypeDescription,
+                    HasFilter = g.First().HasFilter,
+                    IgnoreDuplicateKeys = g.First().IgnoreDuplicateKeys,
+                    IsDisabled = g.First().IsDisabled,
                     MemberColumns = [.. g
                         .Where(i => !i.IsIncluded)
                         .OrderBy(i => i.Ordinal)
@@ -388,8 +538,16 @@ public sealed class SqlServerSchemaReader : ISchemaReader
 
             var checks = checkRows
                 .Where(k => k.SchemaName == schemaName && k.TableName == tableName)
-                .Select(k => new CheckConstraintModel { Name = k.ConstraintName, Definition = k.Definition })
+                .Select(k => new CheckConstraintModel
+                {
+                    Name = k.ConstraintName,
+                    Definition = k.Definition,
+                    NotForReplication = k.NotForReplication,
+                    IsDisabled = k.IsDisabled
+                })
                 .ToList();
+
+            var options = optionRows.FirstOrDefault(o => o.SchemaName == schemaName && o.TableName == tableName);
 
             tables.Add(new TableModel
             {
@@ -399,12 +557,24 @@ public sealed class SqlServerSchemaReader : ISchemaReader
                 PrimaryKey = primaryKey,
                 ForeignKeys = foreignKeys,
                 Indexes = indexes,
-                CheckConstraints = checks
+                CheckConstraints = checks,
+                Temporal = (TemporalKind)(options?.TemporalType ?? 0),
+                TemporalPartner = options is { PartnerSchema: { } partnerSchema, PartnerTable: { } partnerTable }
+                    ? (partnerSchema, partnerTable)
+                    : null,
+                SystemTimePeriod = options is { PeriodStart: { } start, PeriodEnd: { } end } ? (start, end) : null,
+                Features = options is null ? TableFeatures.None : Features(options)
             });
         }
 
         return tables;
     }
+
+    private static TableFeatures Features(TableOptionsRow options) =>
+        (options.IsMemoryOptimized ? TableFeatures.MemoryOptimized : TableFeatures.None) |
+        (options.IsNode ? TableFeatures.GraphNode : TableFeatures.None) |
+        (options.IsEdge ? TableFeatures.GraphEdge : TableFeatures.None) |
+        (options.IsLedger ? TableFeatures.Ledger : TableFeatures.None);
 
     private static ColumnModel? FindColumn(List<ColumnModel> columns, string name) =>
         columns.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));

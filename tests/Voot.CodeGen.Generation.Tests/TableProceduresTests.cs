@@ -75,6 +75,47 @@ public class TableProceduresTests
         Assert.Contains("Shape (geography)", script.SkipReason, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("o'x", "tbl_Place", "PlaceId", "schema o'x")]
+    [InlineData("dbo", "tbl]Place", "PlaceId", "table tbl]Place")]
+    [InlineData("dbo", "tbl_Place\nDROP TABLE x", "PlaceId", "table tbl_Place")]
+    [InlineData("dbo", "tbl_Place", "Place Id", "column Place Id")]
+    [InlineData("dbo", "tbl_Place", "Place'Id", "column Place'Id")]
+    public void Leaves_out_a_table_whose_names_the_procedures_cannot_quote(
+        string owner, string name, string column, string expected)
+    {
+        var id = TestSchema.Column(name, column, 0, "int", SqlDataType.Int, primaryKey: true);
+        var table = new TableModel
+        {
+            Name = name,
+            Owner = owner,
+            Columns = [id],
+            PrimaryKey = new PrimaryKeyModel { Name = "PK_Place", MemberColumns = [id] },
+            ForeignKeys = []
+        };
+
+        var script = TableProcedures.Generate(Schema, table, new GenerationSettings());
+
+        Assert.False(script.HasScript);
+        Assert.Contains(expected, script.SkipReason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Accepts_names_a_variable_can_carry()
+    {
+        var id = TestSchema.Column("tbl_Ünï", "1st_Id$#", 0, "int", SqlDataType.Int, primaryKey: true);
+        var table = new TableModel
+        {
+            Name = "tbl_Ünï",
+            Owner = "sales",
+            Columns = [id],
+            PrimaryKey = new PrimaryKeyModel { Name = "PK_x", MemberColumns = [id] },
+            ForeignKeys = []
+        };
+
+        Assert.Null(TableProcedures.NamesItCannotQuote(table));
+    }
+
     [Fact]
     public void Explains_when_every_procedure_is_turned_off()
     {

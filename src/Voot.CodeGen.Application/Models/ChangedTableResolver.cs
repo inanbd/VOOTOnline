@@ -32,9 +32,11 @@ public static class ChangedTableResolver
         ArgumentNullException.ThrowIfNull(changes);
         ArgumentNullException.ThrowIfNull(current);
 
-        // A set rather than a dictionary: a case-sensitive database can hold dbo.A and dbo.a.
-        var present = current.Tables.Select(TableSelection.KeyOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var touched = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Exact keys, with a case-insensitive fallback: a case-sensitive database can hold both
+        // dbo.A and dbo.a, while in a case-insensitive one a later rename may change only case.
+        var present = current.Tables.Select(TableSelection.KeyOf).ToHashSet(StringComparer.Ordinal);
+        var presentIgnoringCase = present.ToLookup(k => k, StringComparer.OrdinalIgnoreCase);
+        var touched = new HashSet<string>(StringComparer.Ordinal);
         var missing = new List<string>();
         var fromScript = 0;
 
@@ -47,6 +49,10 @@ public static class ChangedTableResolver
                     if (present.Contains(key))
                     {
                         touched.Add(key);
+                    }
+                    else if (presentIgnoringCase[key].Any())
+                    {
+                        touched.UnionWith(presentIgnoringCase[key]);
                     }
                     else
                     {
@@ -81,7 +87,7 @@ public static class ChangedTableResolver
             [.. current.Tables.Where(t => touched.Contains(TableSelection.KeyOf(t)))],
             [.. missing
                 .Where(m => !touched.Contains(m))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Distinct(StringComparer.Ordinal)
                 .Order(StringComparer.OrdinalIgnoreCase)],
             fromScript);
     }

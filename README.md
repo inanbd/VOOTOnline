@@ -53,10 +53,14 @@ which changes have reached development and production.
 - Next to each selected table's structure are two more boxes: its **`CREATE TABLE` script** and
   the **stored procedures** the generator produces for it (the same ones as in the code
   archive, with the project's settings). Each box has Copy and Expand buttons. The `CREATE
-  TABLE` script covers identity seeds, computed columns, collations, named defaults, check and
-  unique constraints, clustered or nonclustered keys, foreign keys with their cascade rules, and
-  indexes with included columns and filters; permissions, triggers and storage options are not
-  included. A table that gets no procedures says why — for example, it has no primary key.
+  TABLE` script covers identity seeds, computed columns, collations, user-defined and typed XML
+  columns, named defaults, check and unique constraints, clustered or nonclustered keys,
+  foreign keys with their cascade rules, indexes with included columns and filters, columnstore
+  indexes, sparse and masked columns, system versioning and graph tables. Permissions,
+  triggers and storage options are not included, and anything else the script cannot reproduce
+  — such as a definition the login may not see — is listed at the top of the script rather than
+  silently left out. A table that gets no procedures says why — for example, it has no primary
+  key.
 - Each table shows the class name the generator derives for it, and flags tables it treats
   specially — junction tables, and tables skipped for having no primary key.
 - SQL can be run **directly from the schema page**. The page then shows a structural diff of

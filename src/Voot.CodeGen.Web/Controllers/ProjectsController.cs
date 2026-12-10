@@ -121,6 +121,9 @@ public sealed class ProjectsController(
                 ? [.. structure.Tables.Select(t => t.Name)]
                 : new HashSet<string>(selected, StringComparer.OrdinalIgnoreCase),
             ActiveTab = SchemaTab.Normalize(tab),
+            // Run SQL answers a POST at its own address; the page swaps in this one, so a reload
+            // or a copied link asks for the schema page rather than repeating the POST.
+            SchemaUrl = Url.Action(nameof(Schema), SchemaRoute(id, selected, all, SchemaTab.Normalize(tab), tl)),
             TimelineKinds = TimelineFilter.Parse(tl),
             Timeline = await deployments.GetTimelineAsync(id, TimelineFilter.DefaultTake, cancellationToken),
             DevPending = await deployments.GetPendingScriptAsync(
@@ -177,7 +180,11 @@ public sealed class ProjectsController(
     /// Returns to the schema page with the table selection, the open tab and the timeline's
     /// filter intact.
     /// </summary>
-    private IActionResult RedirectToSchema(Guid id, string[]? tables, bool all, string tab, string? tl)
+    private IActionResult RedirectToSchema(Guid id, string[]? tables, bool all, string tab, string? tl) =>
+        RedirectToAction(nameof(Schema), SchemaRoute(id, tables, all, tab, tl));
+
+    /// <summary>The schema page's address for a selection, tab and timeline filter.</summary>
+    private static RouteValueDictionary SchemaRoute(Guid id, string[]? tables, bool all, string tab, string? tl)
     {
         var route = new RouteValueDictionary { ["id"] = id };
 
@@ -201,7 +208,7 @@ public sealed class ProjectsController(
             route["tl"] = kinds;
         }
 
-        return RedirectToAction(nameof(Schema), route);
+        return route;
     }
 
     /// <summary>Largest SQL file accepted when creating a project.</summary>

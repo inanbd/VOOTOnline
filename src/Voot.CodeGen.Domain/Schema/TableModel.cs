@@ -22,6 +22,21 @@ public sealed class TableModel
 
     public IReadOnlyList<CheckConstraintModel> CheckConstraints { get; init; } = [];
 
+    /// <summary>The table's part in system versioning, if any.</summary>
+    public TemporalKind Temporal { get; init; }
+
+    /// <summary>
+    /// The other table of a system-versioning pair, as <c>(owner, name)</c>: the history table
+    /// of a system-versioned table, or the system-versioned table a history table belongs to.
+    /// </summary>
+    public (string Owner, string Name)? TemporalPartner { get; init; }
+
+    /// <summary>The <c>PERIOD FOR SYSTEM_TIME</c> start and end columns of a system-versioned table.</summary>
+    public (string Start, string End)? SystemTimePeriod { get; init; }
+
+    /// <summary>Special kinds of table, such as memory-optimized or graph tables.</summary>
+    public TableFeatures Features { get; init; }
+
     public bool HasPrimaryKey => PrimaryKey is not null;
 
     public IEnumerable<ColumnModel> NonPrimaryKeyColumns => Columns.Where(c => !c.IsPrimaryKeyMember);

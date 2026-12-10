@@ -42,6 +42,19 @@ public class PendingScriptBuilderTests
     }
 
     [Fact]
+    public void Keeps_names_and_titles_inside_their_comment_lines()
+    {
+        var sql = PendingScriptBuilder.Build(
+            "Shop\nDROP TABLE a", DeploymentEnvironment.Production,
+            [Change("SELECT 1;", title: "Fix\r\nDROP TABLE b", user: "x\u2028DROP TABLE c", summary: "+1\nDROP TABLE d")], Now);
+
+        Assert.DoesNotContain(
+            sql.Split('\n', '\r', '\u2028'),
+            line => line.TrimStart().StartsWith("DROP TABLE", StringComparison.Ordinal));
+        Assert.Contains("-- Fix  DROP TABLE b", sql, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Uses_the_singular_for_one_change()
     {
         var sql = PendingScriptBuilder.Build("Shop", DeploymentEnvironment.Production, [Change("SELECT 1;")], Now);

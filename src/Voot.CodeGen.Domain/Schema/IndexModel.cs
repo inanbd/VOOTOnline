@@ -31,6 +31,17 @@ public sealed class IndexModel
     /// </summary>
     public string? TypeDescription { get; init; }
 
+    /// <summary>
+    /// True when the index is filtered. Normally <see cref="FilterDefinition"/> then holds the
+    /// predicate; it is null when the login may not see definitions.
+    /// </summary>
+    public bool HasFilter { get; init; }
+
+    /// <summary>True when an insert of a duplicate key is ignored with a warning instead of failing.</summary>
+    public bool IgnoreDuplicateKeys { get; init; }
+
+    public bool IsDisabled { get; init; }
+
     public bool IsDescending(ColumnModel column) =>
         DescendingColumns.Contains(column.Name, StringComparer.OrdinalIgnoreCase);
 }
