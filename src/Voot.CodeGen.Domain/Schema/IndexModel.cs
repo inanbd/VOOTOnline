@@ -12,4 +12,25 @@ public sealed class IndexModel
     public bool IsPrimaryKey { get; init; }
 
     public bool IsClustered { get; init; }
+
+    /// <summary>True when the index backs a <c>UNIQUE</c> constraint rather than being created on its own.</summary>
+    public bool IsUniqueConstraint { get; init; }
+
+    /// <summary>Non-key columns carried in the leaf level (<c>INCLUDE</c>), in their declared order.</summary>
+    public IReadOnlyList<ColumnModel> IncludedColumns { get; init; } = [];
+
+    /// <summary>Key columns sorted descending; every other key column is ascending.</summary>
+    public IReadOnlyList<string> DescendingColumns { get; init; } = [];
+
+    /// <summary>The <c>WHERE</c> predicate of a filtered index, as the catalog stores it.</summary>
+    public string? FilterDefinition { get; init; }
+
+    /// <summary>
+    /// The catalog's index type, e.g. <c>CLUSTERED</c>, <c>NONCLUSTERED</c>, <c>XML</c> or
+    /// <c>NONCLUSTERED COLUMNSTORE</c>; null when it was not read.
+    /// </summary>
+    public string? TypeDescription { get; init; }
+
+    public bool IsDescending(ColumnModel column) =>
+        DescendingColumns.Contains(column.Name, StringComparer.OrdinalIgnoreCase);
 }

@@ -20,6 +20,8 @@ public sealed class TableModel
 
     public IReadOnlyList<IndexModel> Indexes { get; init; } = [];
 
+    public IReadOnlyList<CheckConstraintModel> CheckConstraints { get; init; } = [];
+
     public bool HasPrimaryKey => PrimaryKey is not null;
 
     public IEnumerable<ColumnModel> NonPrimaryKeyColumns => Columns.Where(c => !c.IsPrimaryKeyMember);

@@ -317,3 +317,105 @@ details summary { cursor: pointer; }
 .tracker input { margin: 0; cursor: pointer; }
 .tracker-on { background: #e6f4ea; border-color: #b7dfc3; color: var(--ok); font-weight: 600; }
 .tracker-meta { color: var(--muted); font-weight: 400; font-size: .74rem; }
+.tl-pending .tl-dot { background: var(--muted); }
+
+/* ---- schema page tabs ---- */
+
+.schema-tabs { border-bottom-color: var(--line); }
+.schema-tabs .nav-link { color: var(--muted); font-weight: 600; font-size: .92rem; }
+.schema-tabs .nav-link.active { color: var(--ink); border-color: var(--line) var(--line) #fff; }
+.schema-tab-content { padding-top: 1rem; }
+
+.tab-count {
+    display: inline-block;
+    min-width: 1.4rem;
+    margin-left: .3rem;
+    padding: 0 .4rem;
+    border-radius: 999px;
+    background: #eef2f6;
+    color: var(--muted);
+    font-size: .74rem;
+    font-weight: 600;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+}
+
+/* A card header that holds controls rather than a title. */
+.card > .card-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .6rem;
+    padding: .6rem 1rem;
+    border-bottom: 1px solid var(--line);
+    background: #fbfcfd;
+    border-radius: 8px 8px 0 0;
+}
+
+/* ---- timeline filter ---- */
+
+.tl-filter { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.tl-filter-label { color: var(--muted); font-size: .8rem; margin-right: .1rem; }
+
+.tl-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: .4rem;
+    padding: .2rem .65rem;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: #fff;
+    color: var(--muted);
+    font-size: .8rem;
+    cursor: pointer;
+    user-select: none;
+}
+
+.tl-toggle:hover { border-color: var(--accent); }
+.btn-check:checked + .tl-toggle { background: #eef4ff; border-color: #bcd4ff; color: var(--ink); font-weight: 600; }
+.btn-check:focus-visible + .tl-toggle { outline: 2px solid var(--accent); outline-offset: 1px; }
+.btn-check:not(:checked) + .tl-toggle .tl-swatch { opacity: .35; }
+
+.tl-swatch { width: .6rem; height: .6rem; border-radius: 50%; flex: 0 0 auto; }
+.tl-swatch-changes { background: var(--accent); }
+.tl-swatch-failed { background: var(--bad); }
+.tl-swatch-moves { background: linear-gradient(90deg, #6941c6 50%, var(--ok) 50%); }
+
+/* ---- tables tab: structure, CREATE TABLE and procedures side by side ---- */
+
+.table-block { margin-bottom: 1.75rem; }
+
+.table-block-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    margin-bottom: .6rem;
+}
+
+.table-block-head h2 { font-size: 1.02rem; font-weight: 600; margin: 0; }
+
+.code-card { display: flex; flex-direction: column; overflow: hidden; }
+.code-actions { display: inline-flex; gap: .3rem; font-weight: 400; }
+
+pre.code-box {
+    flex: 1 1 auto;
+    margin: 0;
+    padding: .75rem 1rem;
+    max-height: 34rem;
+    min-height: 8rem;
+    overflow: auto;
+    background: #f6f8fa;
+    font-size: .78rem;
+    line-height: 1.45;
+    tab-size: 4;
+    border-radius: 0 0 8px 8px;
+}
+
+.proc-list { padding: .45rem 1rem; border-bottom: 1px solid var(--line); font-size: .8rem; }
+.proc-list ul { list-style: none; margin: .35rem 0 0; padding: 0; max-height: 10rem; overflow: auto; }
+.proc-list li { padding: .05rem 0; overflow-wrap: anywhere; }
+
+.sample-option { margin-bottom: .6rem; }

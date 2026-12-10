@@ -2,6 +2,7 @@ using Voot.CodeGen.Application.Models;
 using Voot.CodeGen.Application.Services;
 using Voot.CodeGen.Domain.Generation;
 using Voot.CodeGen.Domain.Schema;
+using Voot.CodeGen.Generation;
 using Voot.CodeGen.Generation.Naming;
 
 namespace Voot.CodeGen.Web.ViewModels;
@@ -20,8 +21,20 @@ public sealed record SchemaViewModel
     /// <summary>Set after SQL was run from this page; null on a plain view.</summary>
     public SchemaChangeResult? LastChange { get; init; }
 
-    /// <summary>SQL changes and deployment moves merged newest-first, for the timeline.</summary>
+    /// <summary>
+    /// SQL changes, failed changes and deployment moves merged newest-first, each kind up to
+    /// <see cref="TimelineFilter.DefaultTake"/>. The page shows the newest of the chosen kinds.
+    /// </summary>
     public IReadOnlyList<TimelineEntry> Timeline { get; init; } = [];
+
+    /// <summary>The kinds the timeline shows when the page opens.</summary>
+    public TimelineKinds TimelineKinds { get; init; } = TimelineKinds.All;
+
+    /// <summary>The open tab: <see cref="SchemaTab.Tables"/> or <see cref="SchemaTab.Timeline"/>.</summary>
+    public string ActiveTab { get; init; } = SchemaTab.Tables;
+
+    /// <summary>The CREATE TABLE script and stored procedures of each selected table, in order.</summary>
+    public IReadOnlyList<TableScripts> TableScripts { get; init; } = [];
 
     /// <summary>The combined script still outstanding for development.</summary>
     public PendingScript? DevPending { get; init; }
@@ -37,6 +50,27 @@ public sealed record SchemaViewModel
     public bool SelectAll => Structure.SelectAll;
 
     public bool HasSelection => Structure.Selected.Count > 0;
+
+    /// <summary>The timeline kinds as they go in the address, or null for every kind.</summary>
+    public string? TimelineParameter => TimelineFilter.Format(TimelineKinds);
+}
+
+/// <summary>What is shown next to a selected table's structure.</summary>
+/// <param name="Table">The table.</param>
+/// <param name="CreateTable">The table scripted as CREATE TABLE.</param>
+/// <param name="Procedures">The stored procedures the generator produces for it, or why there are none.</param>
+public sealed record TableScripts(TableModel Table, string CreateTable, TableProcedureScript Procedures);
+
+/// <summary>The schema page's tabs, as they appear in its address.</summary>
+public static class SchemaTab
+{
+    public const string Tables = "tables";
+
+    public const string Timeline = "timeline";
+
+    /// <summary>A known tab, or <see cref="Tables"/> for anything else.</summary>
+    public static string Normalize(string? tab) =>
+        string.Equals(tab, Timeline, StringComparison.OrdinalIgnoreCase) ? Timeline : Tables;
 }
 
 /// <summary>

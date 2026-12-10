@@ -2,6 +2,7 @@ using Voot.CodeGen.Application.Abstractions;
 using Voot.CodeGen.Application.Models;
 using Voot.CodeGen.Domain.Generation;
 using Voot.CodeGen.Domain.Projects;
+using Voot.CodeGen.Domain.Schema;
 using Voot.CodeGen.Generation;
 
 namespace Voot.CodeGen.Application.Services;
@@ -43,12 +44,13 @@ public sealed class GenerationPipeline(
             run.ProjectName = project.Name;
             var connectionString = protector.Unprotect(project.ProtectedConnectionString);
 
-            if (!await ApplySqlAsync(run, project, connectionString, cancellationToken))
+            if (await ApplySqlAsync(run, project, connectionString, cancellationToken) is not { } applied)
             {
                 return;
             }
 
             var database = await ReadSchemaAsync(run, connectionString, cancellationToken);
+            await RecordStructureChangeAsync(run, applied, database, cancellationToken);
             var fingerprint = SettingsFingerprint.Compute(project.Settings);
             var plan = await PlanScopeAsync(run, database, fingerprint, cancellationToken);
             var result = await GenerateAsync(run, database, project.Settings, plan.Selection, cancellationToken);
@@ -77,15 +79,20 @@ public sealed class GenerationPipeline(
         }
     }
 
-    /// <summary>Runs the change request's SQL. Returns false when it failed and the run is over.</summary>
-    private async Task<bool> ApplySqlAsync(
+    /// <summary>The change a run applied, with the schema as it was beforehand.</summary>
+    /// <param name="Change">The applied change, or null when the run only regenerates.</param>
+    /// <param name="Before">The schema before the change ran, or null when it could not be read.</param>
+    private sealed record AppliedChange(ChangeRequest? Change, DatabaseModel? Before);
+
+    /// <summary>Runs the change request's SQL. Returns null when it failed and the run is over.</summary>
+    private async Task<AppliedChange?> ApplySqlAsync(
         GenerationRun run, Project project, string connectionString, CancellationToken cancellationToken)
     {
         if (run.ChangeRequestId is null)
         {
             await LogAsync(run, RunLogLevel.Information, RunStage.ExecutingSql,
                 "No SQL change attached; regenerating from the current schema.", cancellationToken: cancellationToken);
-            return true;
+            return new AppliedChange(null, null);
         }
 
         var change = await repository.GetChangeRequestAsync(run.ChangeRequestId.Value, cancellationToken);
@@ -93,13 +100,15 @@ public sealed class GenerationPipeline(
         if (change is null)
         {
             await FailAsync(run, RunStage.ExecutingSql, "The submitted change could not be found.", null, cancellationToken);
-            return false;
+            return null;
         }
 
         run.Stage = RunStage.ExecutingSql;
         await repository.UpdateRunAsync(run, cancellationToken);
         await LogAsync(run, RunLogLevel.Information, RunStage.ExecutingSql,
             $"Applying SQL change against {project.ConnectionStringSummary}.", cancellationToken: cancellationToken);
+
+        var before = await TryReadSchemaBeforeAsync(run, connectionString, cancellationToken);
 
         SqlExecutionResult execution;
 
@@ -134,7 +143,7 @@ public sealed class GenerationPipeline(
                 execution.ErrorNumber is { } n ? $"SQL Server error {n}." : null,
                 cancellationToken);
 
-            return false;
+            return null;
         }
 
         change.Status = ChangeRequestStatus.Applied;
@@ -145,7 +154,53 @@ public sealed class GenerationPipeline(
             $"Applied {execution.BatchesExecuted} batch(es), {execution.RowsAffected} row(s) affected.",
             cancellationToken: cancellationToken);
 
-        return true;
+        return new AppliedChange(change, before);
+    }
+
+    /// <summary>
+    /// Reads the schema before a change runs, so what it did can be recorded afterwards. A
+    /// failure here must not stop the change from being applied, so it is logged and skipped.
+    /// </summary>
+    private async Task<DatabaseModel?> TryReadSchemaBeforeAsync(
+        GenerationRun run, string connectionString, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await schemaReader.ReadAsync(connectionString, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            await LogAsync(run, RunLogLevel.Warning, RunStage.ExecutingSql,
+                "The schema could not be read before applying the change, so the tables it touches are not recorded.",
+                ex.ToString(), cancellationToken: cancellationToken);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Records what the change did to the structure and which tables it touched, from the
+    /// schema before and after it ran. Bookkeeping only: a failure is logged, not fatal.
+    /// </summary>
+    private async Task RecordStructureChangeAsync(
+        GenerationRun run, AppliedChange applied, DatabaseModel after, CancellationToken cancellationToken)
+    {
+        if (applied is not { Change: { } change, Before: { } before })
+        {
+            return;
+        }
+
+        try
+        {
+            change.StructureSummary = SchemaComparer.Compare(before, after).Summary();
+            change.SetAffectedTables(ChangeImpact.TouchedTableKeys(before, after));
+            await repository.UpdateChangeRequestAsync(change, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            await LogAsync(run, RunLogLevel.Warning, RunStage.ReadingSchema,
+                "What the change did to the schema could not be recorded.",
+                ex.ToString(), cancellationToken: cancellationToken);
+        }
     }
 
     private async Task<Domain.Schema.DatabaseModel> ReadSchemaAsync(

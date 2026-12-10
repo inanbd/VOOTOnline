@@ -45,6 +45,29 @@ public sealed class ChangeRequest
     /// </summary>
     public string? StructureSummary { get; set; }
 
+    /// <summary>
+    /// The tables the change added, altered or dropped, as schema-qualified keys
+    /// (<c>owner.name</c>), one per line. Recorded when the change is applied, from a comparison
+    /// of the schema before and after. Null when it was not recorded — changes applied before
+    /// this was captured — and empty when the change touched no table.
+    /// </summary>
+    public string? AffectedTables { get; set; }
+
+    /// <summary>The recorded table keys, or null when none were recorded.</summary>
+    public IReadOnlyList<string>? AffectedTableKeys => AffectedTables is null
+        ? null
+        : AffectedTables.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    /// <summary>Records the table keys the change touched; an empty sequence records "none".</summary>
+    public void SetAffectedTables(IEnumerable<string> tableKeys)
+    {
+        ArgumentNullException.ThrowIfNull(tableKeys);
+
+        AffectedTables = string.Join('\n', tableKeys
+            .Where(k => !string.IsNullOrWhiteSpace(k))
+            .Distinct(StringComparer.OrdinalIgnoreCase));
+    }
+
     // ---- deployment trackers ----
     // Set when someone marks the change as having reached that environment. Null means it is
     // still outstanding there. Only an applied change can be marked: a failed script never ran,

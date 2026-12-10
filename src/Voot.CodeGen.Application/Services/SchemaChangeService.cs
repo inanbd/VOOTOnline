@@ -93,6 +93,7 @@ public sealed class SchemaChangeService(
         change.Status = ChangeRequestStatus.Applied;
         change.AppliedUtc = clock.UtcNow;
         change.StructureSummary = diff.Summary();
+        change.SetAffectedTables(ChangeImpact.TouchedTableKeys(before, after));
         await repository.UpdateChangeRequestAsync(change, cancellationToken);
 
         return new SchemaChangeResult(change, execution, diff, after);

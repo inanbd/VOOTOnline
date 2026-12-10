@@ -1,3 +1,7 @@
+@{
+    // A page that needs the whole screen, such as the schema browser, sets FluidLayout.
+    var container = ViewData["FluidLayout"] is true ? "container-fluid px-lg-4" : "container";
+}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -9,7 +13,7 @@
 </head>
 <body>
     <header class="site-header">
-        <div class="container d-flex align-items-center justify-content-between">
+        <div class="@container d-flex align-items-center justify-content-between">
             <a class="brand" asp-controller="Home" asp-action="Index">Voot <span>CodeGen</span></a>
 
             @if (User.Identity?.IsAuthenticated == true)
@@ -32,7 +36,7 @@
         </div>
     </header>
 
-    <main class="container py-4">
+    <main class="@container py-4">
         @if (TempData["Status"] is string status)
         {
             <div class="alert alert-success">@status</div>
@@ -46,7 +50,7 @@
     </main>
 
     <footer class="site-footer">
-        <div class="container">
+        <div class="@container">
             Generates the CodeSmith data layer from a SQL Server schema.
         </div>
     </footer>

@@ -43,10 +43,20 @@ which changes have reached development and production.
 
 **Database structure**
 
-- The **schema browser** shows the current structure of a project's database: columns, declared
+- The **schema page** uses the full width of the screen and has two tabs: **Tables** and
+  **Timeline**. The box for running SQL sits above both, and the open tab and timeline filters
+  are kept in the address, so links, reloads and form posts come back to the same view.
+- The **Tables** tab shows the current structure of a project's database: columns, declared
   types, nullability, defaults, primary keys, foreign keys and indexes. Tables can be picked one
   at a time, filtered, or all selected at once, and foreign keys link to the tables they
   reference.
+- Next to each selected table's structure are two more boxes: its **`CREATE TABLE` script** and
+  the **stored procedures** the generator produces for it (the same ones as in the code
+  archive, with the project's settings). Each box has Copy and Expand buttons. The `CREATE
+  TABLE` script covers identity seeds, computed columns, collations, named defaults, check and
+  unique constraints, clustered or nonclustered keys, foreign keys with their cascade rules, and
+  indexes with included columns and filters; permissions, triggers and storage options are not
+  included. A table that gets no procedures says why — for example, it has no primary key.
 - Each table shows the class name the generator derives for it, and flags tables it treats
   specially — junction tables, and tables skipped for having no primary key.
 - SQL can be run **directly from the schema page**. The page then shows a structural diff of
@@ -63,9 +73,13 @@ which changes have reached development and production.
 - The page shows how many changes are still outstanding for each environment, and combines them
   into **one replayable script**, oldest first, in a dialog with a copy button.
 - Everything outstanding can be **marked in one click**.
+- When the outstanding changes touched tables, the script dialog offers to **append the stored
+  procedures** of those tables, regenerated from their current structure. Each appended
+  procedure is dropped first when it exists, so the script replaces the old version.
 - Every move — into an environment or back out — is logged.
-- Changes and deployment moves are shown together as a **timeline**, so a change and its journey
-  to production read as one story.
+- Changes and deployment moves are shown together in the **Timeline** tab, so a change and its
+  journey to production read as one story. Three filters can be combined freely: SQL changes
+  (applied or still pending), failed changes, and moves into dev or production.
 
 ## How it works
 
@@ -120,6 +134,12 @@ The browser reads the database live on every view, so it always reflects the dat
 now. When SQL is run from that page, the schema is read before and after, and the two snapshots
 are compared — so the diff reflects what the server actually did, including anything the script
 triggered indirectly, rather than a guess from parsing the script.
+
+The same before-and-after comparison records **which tables each change touched**, for changes
+run from the schema page and from the Apply SQL page alike. That list is what the dev and
+production scripts use to pick the stored procedures to append. Changes recorded before this was
+tracked have no list; for those, the tables are read from the `CREATE`, `ALTER` and `DROP TABLE`
+statements and `sp_rename` calls in the script itself, and the script says so.
 
 ### Architecture
 

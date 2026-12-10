@@ -5,6 +5,8 @@ using Voot.CodeGen.Application.Services;
 using Microsoft.AspNetCore.Routing;
 using Voot.CodeGen.Domain.Generation;
 using Voot.CodeGen.Domain.Projects;
+using Voot.CodeGen.Application.Models;
+using Voot.CodeGen.Generation;
 using Voot.CodeGen.Generation.Naming;
 using Voot.CodeGen.Web.Filters;
 using Voot.CodeGen.Web.Security;
@@ -38,20 +40,23 @@ public sealed class ProjectsController(
 
     /// <summary>
     /// Browses the current structure of the project's database. Tables are chosen with
-    /// <paramref name="tables"/>, or all of them with <paramref name="all"/>. Both live in the
-    /// query string so a particular view is linkable.
+    /// <paramref name="tables"/>, or all of them with <paramref name="all"/>; <paramref name="tab"/>
+    /// opens the Tables or Timeline tab, and <paramref name="tl"/> picks what the timeline shows.
+    /// All of it lives in the query string so a particular view is linkable.
     /// </summary>
     [HttpGet]
     public async Task<IActionResult> Schema(
         Guid id,
         [FromQuery(Name = "table")] string[]? tables,
         bool all = false,
+        string? tab = null,
+        string? tl = null,
         CancellationToken cancellationToken = default)
     {
         var selected = tables ?? [];
         var structure = await schema.GetStructureAsync(id, selected, all, cancellationToken);
 
-        return View(await BuildSchemaViewAsync(id, structure, selected, all, cancellationToken));
+        return View(await BuildSchemaViewAsync(id, structure, selected, all, tab, tl, cancellationToken));
     }
 
     /// <summary>
@@ -67,6 +72,8 @@ public sealed class ProjectsController(
         string? title,
         [FromForm(Name = "table")] string[]? tables,
         bool all = false,
+        string? tab = null,
+        string? tl = null,
         CancellationToken cancellationToken = default)
     {
         var selected = tables ?? [];
@@ -76,7 +83,7 @@ public sealed class ProjectsController(
         if (!ModelState.IsValid)
         {
             var current = await schema.GetStructureAsync(id, selected, all, cancellationToken);
-            var rejected = await BuildSchemaViewAsync(id, current, selected, all, cancellationToken);
+            var rejected = await BuildSchemaViewAsync(id, current, selected, all, tab, tl, cancellationToken);
 
             return View("Schema", rejected with { SqlText = sqlText, Title = title });
         }
@@ -84,7 +91,7 @@ public sealed class ProjectsController(
         // Reuse the snapshot the service already read rather than querying the catalog again.
         var project = await access.RequireAccessAsync(id, cancellationToken);
         var structure = SchemaBrowsingService.BuildStructure(project, result!.Schema, selected, all);
-        var model = await BuildSchemaViewAsync(id, structure, selected, all, cancellationToken);
+        var model = await BuildSchemaViewAsync(id, structure, selected, all, tab, tl, cancellationToken);
 
         return View("Schema", model with
         {
@@ -99,18 +106,33 @@ public sealed class ProjectsController(
         Application.Services.SchemaStructure structure,
         string[] selected,
         bool all,
-        CancellationToken cancellationToken) =>
-        new()
+        string? tab,
+        string? tl,
+        CancellationToken cancellationToken)
+    {
+        var database = structure.Database;
+        var settings = structure.Project.Settings;
+
+        return new SchemaViewModel
         {
             Structure = structure,
-            Names = new NameResolver(structure.Project.Settings),
+            Names = new NameResolver(settings),
             SelectedNames = all
                 ? [.. structure.Tables.Select(t => t.Name)]
                 : new HashSet<string>(selected, StringComparer.OrdinalIgnoreCase),
-            Timeline = await deployments.GetTimelineAsync(id, 40, cancellationToken),
-            DevPending = await deployments.GetPendingScriptAsync(id, DeploymentEnvironment.Development, cancellationToken),
-            ProductionPending = await deployments.GetPendingScriptAsync(id, DeploymentEnvironment.Production, cancellationToken)
+            ActiveTab = SchemaTab.Normalize(tab),
+            TimelineKinds = TimelineFilter.Parse(tl),
+            Timeline = await deployments.GetTimelineAsync(id, TimelineFilter.DefaultTake, cancellationToken),
+            DevPending = await deployments.GetPendingScriptAsync(
+                id, DeploymentEnvironment.Development, database, cancellationToken),
+            ProductionPending = await deployments.GetPendingScriptAsync(
+                id, DeploymentEnvironment.Production, database, cancellationToken),
+            TableScripts = [.. structure.Selected.Select(t => new TableScripts(
+                t,
+                CreateTableScriptBuilder.Build(t),
+                TableProcedures.Generate(database, t, settings)))]
         };
+    }
 
     /// <summary>Marks a single change as reaching an environment, or takes it back out.</summary>
     [HttpPost]
@@ -122,11 +144,12 @@ public sealed class ProjectsController(
         bool deployed,
         [FromForm(Name = "table")] string[]? tables,
         bool all = false,
+        string? tl = null,
         CancellationToken cancellationToken = default)
     {
         await deployments.SetAsync(id, changeId, environment, deployed, cancellationToken);
 
-        return RedirectToSchema(id, tables, all);
+        return RedirectToSchema(id, tables, all, SchemaTab.Timeline, tl);
     }
 
     /// <summary>Marks every change still outstanding for an environment.</summary>
@@ -137,6 +160,7 @@ public sealed class ProjectsController(
         DeploymentEnvironment environment,
         [FromForm(Name = "table")] string[]? tables,
         bool all = false,
+        string? tl = null,
         CancellationToken cancellationToken = default)
     {
         var marked = await deployments.MarkAllPendingAsync(id, environment, cancellationToken);
@@ -146,22 +170,35 @@ public sealed class ProjectsController(
             ? $"Nothing was outstanding for {label}."
             : $"Marked {marked} change(s) as reaching {label}.";
 
-        return RedirectToSchema(id, tables, all);
+        return RedirectToSchema(id, tables, all, SchemaTab.Timeline, tl);
     }
 
-    /// <summary>Returns to the schema page with the table selection intact.</summary>
-    private IActionResult RedirectToSchema(Guid id, string[]? tables, bool all)
+    /// <summary>
+    /// Returns to the schema page with the table selection, the open tab and the timeline's
+    /// filter intact.
+    /// </summary>
+    private IActionResult RedirectToSchema(Guid id, string[]? tables, bool all, string tab, string? tl)
     {
-        if (all)
-        {
-            return RedirectToAction(nameof(Schema), new { id, all = true });
-        }
-
         var route = new RouteValueDictionary { ["id"] = id };
 
-        if (tables is { Length: > 0 })
+        if (all)
+        {
+            route["all"] = true;
+        }
+        else if (tables is { Length: > 0 })
         {
             route["table"] = tables;
+        }
+
+        if (tab != SchemaTab.Tables)
+        {
+            route["tab"] = tab;
+        }
+
+        // Round-tripped through the parser so only a well-formed value reaches the address.
+        if (TimelineFilter.Format(TimelineFilter.Parse(tl)) is { } kinds)
+        {
+            route["tl"] = kinds;
         }
 
         return RedirectToAction(nameof(Schema), route);

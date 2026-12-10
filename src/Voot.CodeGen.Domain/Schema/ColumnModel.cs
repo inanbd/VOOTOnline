@@ -36,6 +36,27 @@ public sealed class ColumnModel
 
     public string? DefaultValue { get; init; }
 
+    /// <summary>Name of the default constraint, or null when the column has none.</summary>
+    public string? DefaultConstraintName { get; init; }
+
+    /// <summary>The identity seed; null when the column is not an identity or it was not read.</summary>
+    public decimal? IdentitySeed { get; init; }
+
+    /// <summary>The identity increment; null when the column is not an identity or it was not read.</summary>
+    public decimal? IdentityIncrement { get; init; }
+
+    /// <summary>A computed column's expression as the catalog stores it, e.g. <c>([Qty]*[Price])</c>.</summary>
+    public string? ComputedDefinition { get; init; }
+
+    /// <summary>True when a computed column is stored rather than calculated on read.</summary>
+    public bool IsPersisted { get; init; }
+
+    /// <summary>
+    /// The column's collation when it differs from the database default; null when it matches,
+    /// or when the type has no collation.
+    /// </summary>
+    public string? Collation { get; init; }
+
     /// <summary>Name of the table this column belongs to; set by the schema reader.</summary>
     public string TableName { get; init; } = string.Empty;
 

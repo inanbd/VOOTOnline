@@ -1,10 +1,15 @@
 @model SchemaViewModel
 @using Voot.CodeGen.Domain.Schema
 @using Voot.CodeGen.Application.Models
+@using Voot.CodeGen.Application.Services
 @{
     var project = Model.Structure.Project;
     var tables = Model.Structure.Tables;
     ViewData["Title"] = $"Schema · {project.Name}";
+    ViewData["FluidLayout"] = true;
+
+    var timelineActive = Model.ActiveTab == SchemaTab.Timeline;
+    var tl = Model.TimelineParameter;
 }
 
 <div class="d-flex justify-content-between align-items-start mb-3">
@@ -25,7 +30,8 @@
                 Sample inserts
             </button>
         }
-        <a asp-action="Schema" asp-route-id="@project.Id" asp-route-all="true" class="btn btn-outline-secondary btn-sm">
+        <a asp-action="Schema" asp-route-id="@project.Id" asp-route-all="true" asp-route-tl="@tl"
+           class="btn btn-outline-secondary btn-sm" data-keep-tl>
             Show all tables
         </a>
         <a asp-action="Details" asp-route-id="@project.Id" class="btn btn-outline-secondary btn-sm">Back to project</a>
@@ -154,6 +160,8 @@
         <form asp-action="RunSql" asp-route-id="@project.Id" method="post">
             @Html.AntiForgeryToken()
             <input type="hidden" name="all" value="@Model.SelectAll.ToString().ToLowerInvariant()" />
+            <input type="hidden" name="tab" value="@Model.ActiveTab" data-sync="tab" />
+            <input type="hidden" name="tl" value="@tl" data-sync="tl" />
             @foreach (var name in Model.SelectedNames)
             {
                 <input type="hidden" name="table" value="@name" />
@@ -189,367 +197,512 @@
     var prodPending = Model.ProductionPending?.Count ?? 0;
 }
 
-<div class="card">
-    <h2 class="d-flex justify-content-between align-items-center">
-        <span>Timeline</span>
-        <span class="tracker-actions">
-            <button type="button" class="btn btn-outline-secondary btn-sm"
-                    data-sample-for="__dev__" data-sample-title="Pending for development (@devPending change(s))">
-                Dev script
-                <span class="count-badge @(devPending > 0 ? "count-due" : "")">@devPending</span>
-            </button>
-            <form asp-action="MarkAllDeployed" asp-route-id="@project.Id" method="post" class="d-inline"
-                  onsubmit="return confirm('Mark all @devPending outstanding change(s) as reaching development?');">
-                @Html.AntiForgeryToken()
-                <input type="hidden" name="environment" value="@DeploymentEnvironment.Development" />
-                <input type="hidden" name="all" value="@Model.SelectAll.ToString().ToLowerInvariant()" />
-                @foreach (var name in Model.SelectedNames)
-                {
-                    <input type="hidden" name="table" value="@name" />
-                }
-                <button type="submit" class="btn btn-outline-secondary btn-sm" disabled="@(devPending == 0)">
-                    Mark all dev
-                </button>
-            </form>
+<ul class="nav nav-tabs schema-tabs" id="schema-tabs" role="tablist">
+    <li class="nav-item" role="presentation">
+        <button class="nav-link @(timelineActive ? "active" : "")" id="tab-timeline-button" type="button" role="tab"
+                data-bs-toggle="tab" data-bs-target="#tab-timeline" data-tab="@SchemaTab.Timeline"
+                aria-controls="tab-timeline" aria-selected="@(timelineActive ? "true" : "false")">
+            Timeline
+        </button>
+    </li>
+    <li class="nav-item" role="presentation">
+        <button class="nav-link @(timelineActive ? "" : "active")" id="tab-tables-button" type="button" role="tab"
+                data-bs-toggle="tab" data-bs-target="#tab-tables" data-tab="@SchemaTab.Tables"
+                aria-controls="tab-tables" aria-selected="@(timelineActive ? "false" : "true")">
+            Tables
+            <span class="tab-count">@tables.Count</span>
+        </button>
+    </li>
+</ul>
 
-            <span class="tracker-divider"></span>
-
-            <button type="button" class="btn btn-outline-secondary btn-sm"
-                    data-sample-for="__prod__" data-sample-title="Pending for production (@prodPending change(s))">
-                Production script
-                <span class="count-badge @(prodPending > 0 ? "count-due" : "")">@prodPending</span>
-            </button>
-            <form asp-action="MarkAllDeployed" asp-route-id="@project.Id" method="post" class="d-inline"
-                  onsubmit="return confirm('Mark all @prodPending outstanding change(s) as reaching production?');">
-                @Html.AntiForgeryToken()
-                <input type="hidden" name="environment" value="@DeploymentEnvironment.Production" />
-                <input type="hidden" name="all" value="@Model.SelectAll.ToString().ToLowerInvariant()" />
-                @foreach (var name in Model.SelectedNames)
-                {
-                    <input type="hidden" name="table" value="@name" />
-                }
-                <button type="submit" class="btn btn-outline-secondary btn-sm" disabled="@(prodPending == 0)">
-                    Mark all production
-                </button>
-            </form>
-        </span>
-    </h2>
-    <div class="card-body">
-        @if (Model.Timeline.Count == 0)
-        {
-            <span class="muted">Nothing has happened on this project yet.</span>
-        }
-        else
-        {
-            <ol class="timeline">
-                @foreach (var entry in Model.Timeline)
-                {
-                    if (entry.Change is { } c)
+<div class="tab-content schema-tab-content">
+    @* ---- Timeline ---- *@
+    <div class="tab-pane @(timelineActive ? "show active" : "")" id="tab-timeline" role="tabpanel"
+         aria-labelledby="tab-timeline-button" tabindex="0">
+        <div class="card">
+            <div class="card-toolbar">
+                <div class="tl-filter" role="group" aria-label="What the timeline shows">
+                    <span class="tl-filter-label">Show</span>
+                    @foreach (var (kind, label) in new[]
                     {
-                        var applied = c.Status == ChangeRequestStatus.Applied;
-                        <li class="tl-item @(applied ? "tl-change" : "tl-failed")">
-                            <span class="tl-dot" aria-hidden="true"></span>
-                            <div class="tl-body">
-                                <div class="tl-head">
-                                    <span class="tl-when">@c.SubmittedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</span>
-                                    <span class="tl-who">@c.SubmittedByUserName</span>
-                                    @if (applied)
-                                    {
-                                        <span class="pill pill-succeeded">applied</span>
-                                    }
-                                    else if (c.Status == ChangeRequestStatus.Failed)
-                                    {
-                                        <span class="pill pill-failed">failed</span>
-                                    }
-                                    else
-                                    {
-                                        <span class="pill pill-queued">pending</span>
-                                    }
-                                </div>
-
-                                <div class="tl-title">
-                                    @(string.IsNullOrWhiteSpace(c.Title) ? "SQL change" : c.Title)
-                                    @if (!string.IsNullOrWhiteSpace(c.StructureSummary))
-                                    {
-                                        <span class="small-muted">&middot; @c.StructureSummary</span>
-                                    }
-                                </div>
-
-                                @if (c.Status == ChangeRequestStatus.Failed)
-                                {
-                                    <div class="small text-danger">@c.ErrorMessage</div>
-                                }
-
-                                @if (applied)
-                                {
-                                    <div class="tl-trackers">
-                                        @foreach (var env in new[] { DeploymentEnvironment.Development, DeploymentEnvironment.Production })
-                                        {
-                                            var on = c.IsDeployedTo(env);
-                                            var label = env == DeploymentEnvironment.Development ? "Dev" : "Production";
-                                            var boxId = $"dep-{c.Id}-{env}";
-                                            <form asp-action="SetDeployment" asp-route-id="@project.Id" method="post"
-                                                  class="tracker-form d-inline">
-                                                @Html.AntiForgeryToken()
-                                                <input type="hidden" name="changeId" value="@c.Id" />
-                                                <input type="hidden" name="environment" value="@env" />
-                                                <input type="hidden" name="deployed" value="@((!on).ToString().ToLowerInvariant())" />
-                                                <input type="hidden" name="all" value="@Model.SelectAll.ToString().ToLowerInvariant()" />
-                                                @foreach (var name in Model.SelectedNames)
-                                                {
-                                                    <input type="hidden" name="table" value="@name" />
-                                                }
-                                                <label class="tracker @(on ? "tracker-on" : "")" for="@boxId">
-                                                    <input type="checkbox" id="@boxId" checked="@on" />
-                                                    <span>@label</span>
-                                                    @if (on)
-                                                    {
-                                                        <span class="tracker-meta">
-                                                            @c.DeployedUtc(env)!.Value.ToLocalTime().ToString("MMM d")
-                                                            @if (!string.IsNullOrWhiteSpace(c.DeployedBy(env)))
-                                                            {
-                                                                <span>&middot; @c.DeployedBy(env)</span>
-                                                            }
-                                                        </span>
-                                                    }
-                                                </label>
-                                            </form>
-                                        }
-                                    </div>
-                                }
-
-                                <details class="mt-1">
-                                    <summary class="small-muted">SQL</summary>
-                                    <pre class="detail">@c.SqlText</pre>
-                                </details>
-                            </div>
-                        </li>
-                    }
-                    else if (entry.Deployment is { } d)
+                        (TimelineKinds.Changes, "SQL changes"),
+                        (TimelineKinds.Failed, "Failed changes"),
+                        (TimelineKinds.Moves, "Moved to dev / production")
+                    })
                     {
-                        var toProd = d.Environment == DeploymentEnvironment.Production;
-                        var undone = d.Action == DeploymentAction.Unmarked;
-                        <li class="tl-item @(toProd ? "tl-prod" : "tl-dev") @(undone ? "tl-undo" : "")">
-                            <span class="tl-dot" aria-hidden="true"></span>
-                            <div class="tl-body">
-                                <div class="tl-head">
-                                    <span class="tl-when">@d.MarkedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</span>
-                                    <span class="tl-who">@d.MarkedByUserName</span>
-                                </div>
-                                <div class="tl-title">
-                                    @(undone ? "Taken back out of " : "Moved to ")@(toProd ? "production" : "development")
-                                    @if (!string.IsNullOrWhiteSpace(d.ChangeTitle))
-                                    {
-                                        <span class="small-muted">&middot; @d.ChangeTitle</span>
-                                    }
-                                </div>
-                            </div>
-                        </li>
+                        var token = TimelineFilter.Token(kind);
+                        <input type="checkbox" class="btn-check" id="tl-show-@token" autocomplete="off"
+                               data-tl-kind="@token" checked="@Model.TimelineKinds.HasFlag(kind)" />
+                        <label class="tl-toggle" for="tl-show-@token">
+                            <span class="tl-swatch tl-swatch-@token" aria-hidden="true"></span>@label
+                        </label>
                     }
-                }
-            </ol>
-        }
-    </div>
-</div>
+                </div>
 
-<div class="row">
-    <div class="col-lg-3">
-        <div class="card table-picker">
-            <h2>Tables</h2>
+                <span class="tracker-actions">
+                    <button type="button" class="btn btn-outline-secondary btn-sm"
+                            data-sample-for="__dev__" data-sample-title="Pending for development (@devPending change(s))"
+                            data-sample-alt="@(Model.DevPending?.CanAppendProcedures == true ? "__dev_procs__" : null)"
+                            data-sample-alt-label="@ProcedureOptionLabel(Model.DevPending)">
+                        Dev script
+                        <span class="count-badge @(devPending > 0 ? "count-due" : "")">@devPending</span>
+                    </button>
+                    <form asp-action="MarkAllDeployed" asp-route-id="@project.Id" method="post" class="d-inline"
+                          onsubmit="return confirm('Mark all @devPending outstanding change(s) as reaching development?');">
+                        @Html.AntiForgeryToken()
+                        <input type="hidden" name="environment" value="@DeploymentEnvironment.Development" />
+                        <input type="hidden" name="all" value="@Model.SelectAll.ToString().ToLowerInvariant()" />
+                        <input type="hidden" name="tl" value="@tl" data-sync="tl" />
+                        @foreach (var name in Model.SelectedNames)
+                        {
+                            <input type="hidden" name="table" value="@name" />
+                        }
+                        <button type="submit" class="btn btn-outline-secondary btn-sm" disabled="@(devPending == 0)">
+                            Mark all dev
+                        </button>
+                    </form>
+
+                    <span class="tracker-divider"></span>
+
+                    <button type="button" class="btn btn-outline-secondary btn-sm"
+                            data-sample-for="__prod__" data-sample-title="Pending for production (@prodPending change(s))"
+                            data-sample-alt="@(Model.ProductionPending?.CanAppendProcedures == true ? "__prod_procs__" : null)"
+                            data-sample-alt-label="@ProcedureOptionLabel(Model.ProductionPending)">
+                        Production script
+                        <span class="count-badge @(prodPending > 0 ? "count-due" : "")">@prodPending</span>
+                    </button>
+                    <form asp-action="MarkAllDeployed" asp-route-id="@project.Id" method="post" class="d-inline"
+                          onsubmit="return confirm('Mark all @prodPending outstanding change(s) as reaching production?');">
+                        @Html.AntiForgeryToken()
+                        <input type="hidden" name="environment" value="@DeploymentEnvironment.Production" />
+                        <input type="hidden" name="all" value="@Model.SelectAll.ToString().ToLowerInvariant()" />
+                        <input type="hidden" name="tl" value="@tl" data-sync="tl" />
+                        @foreach (var name in Model.SelectedNames)
+                        {
+                            <input type="hidden" name="table" value="@name" />
+                        }
+                        <button type="submit" class="btn btn-outline-secondary btn-sm" disabled="@(prodPending == 0)">
+                            Mark all production
+                        </button>
+                    </form>
+                </span>
+            </div>
             <div class="card-body">
-                @if (tables.Count == 0)
+                @if (Model.Timeline.Count == 0)
                 {
-                    <span class="muted">This database has no tables.</span>
+                    <span class="muted">Nothing has happened on this project yet.</span>
                 }
                 else
                 {
-                    <form asp-action="Schema" method="get" id="picker">
-                        <input type="hidden" name="id" value="@project.Id" />
+                    var visible = TimelineFilter.Visible(Model.Timeline, Model.TimelineKinds)
+                        .ToHashSet(ReferenceEqualityComparer.Instance);
 
-                        <div class="d-flex gap-2 mb-2">
-                            <button type="button" class="btn btn-sm btn-outline-secondary flex-fill" data-pick="all">Select all</button>
-                            <button type="button" class="btn btn-sm btn-outline-secondary flex-fill" data-pick="none">Clear</button>
-                        </div>
+                    <p class="muted mb-0" id="tl-empty" hidden="@(visible.Count > 0)">
+                        @(Model.TimelineKinds == TimelineKinds.None
+                            ? "Pick at least one kind to show."
+                            : "Nothing of the chosen kinds has happened yet.")
+                    </p>
 
-                        <input type="search" class="form-control form-control-sm mb-2" id="filter"
-                               placeholder="Filter tables" autocomplete="off" aria-label="Filter tables" />
+                    <ol class="timeline" id="timeline" data-take="@TimelineFilter.DefaultTake" hidden="@(visible.Count == 0)">
+                        @foreach (var entry in Model.Timeline)
+                        {
+                            var kindToken = TimelineFilter.Token(entry.Kind);
+                            var shown = visible.Contains(entry);
 
-                        <div class="picker-list">
-                            @foreach (var table in tables)
+                            if (entry.Change is { } c)
                             {
-                                <label class="picker-row" data-name="@table.Name.ToLowerInvariant()">
-                                    <input type="checkbox" name="table" value="@table.Name"
-                                           checked="@(Model.SelectedNames.Contains(table.Name))" />
-                                    <span class="picker-name mono">@table.Name</span>
-                                    <span class="picker-meta">
-                                        @table.ColumnCount
-                                        @if (!table.HasPrimaryKey)
-                                        {
-                                            <span class="no-pk" title="No primary key: the generator skips this table">!</span>
-                                        }
-                                    </span>
-                                </label>
-                            }
-                        </div>
+                                var applied = c.Status == ChangeRequestStatus.Applied;
+                                <li class="tl-item @(applied ? "tl-change" : c.Status == ChangeRequestStatus.Failed ? "tl-failed" : "tl-pending")"
+                                    data-tl-kind="@kindToken" hidden="@(!shown)">
+                                    <span class="tl-dot" aria-hidden="true"></span>
+                                    <div class="tl-body">
+                                        <div class="tl-head">
+                                            <span class="tl-when">@c.SubmittedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</span>
+                                            <span class="tl-who">@c.SubmittedByUserName</span>
+                                            @if (applied)
+                                            {
+                                                <span class="pill pill-succeeded">applied</span>
+                                            }
+                                            else if (c.Status == ChangeRequestStatus.Failed)
+                                            {
+                                                <span class="pill pill-failed">failed</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="pill pill-queued">pending</span>
+                                            }
+                                        </div>
 
-                        <button type="submit" class="btn btn-primary btn-sm w-100 mt-2">Show structure</button>
-                    </form>
+                                        <div class="tl-title">
+                                            @(string.IsNullOrWhiteSpace(c.Title) ? "SQL change" : c.Title)
+                                            @if (!string.IsNullOrWhiteSpace(c.StructureSummary))
+                                            {
+                                                <span class="small-muted">&middot; @c.StructureSummary</span>
+                                            }
+                                        </div>
+
+                                        @if (c.Status == ChangeRequestStatus.Failed)
+                                        {
+                                            <div class="small text-danger">@c.ErrorMessage</div>
+                                        }
+
+                                        @if (applied)
+                                        {
+                                            <div class="tl-trackers">
+                                                @foreach (var env in new[] { DeploymentEnvironment.Development, DeploymentEnvironment.Production })
+                                                {
+                                                    var on = c.IsDeployedTo(env);
+                                                    var label = env == DeploymentEnvironment.Development ? "Dev" : "Production";
+                                                    var boxId = $"dep-{c.Id}-{env}";
+                                                    <form asp-action="SetDeployment" asp-route-id="@project.Id" method="post"
+                                                          class="tracker-form d-inline">
+                                                        @Html.AntiForgeryToken()
+                                                        <input type="hidden" name="changeId" value="@c.Id" />
+                                                        <input type="hidden" name="environment" value="@env" />
+                                                        <input type="hidden" name="deployed" value="@((!on).ToString().ToLowerInvariant())" />
+                                                        <input type="hidden" name="all" value="@Model.SelectAll.ToString().ToLowerInvariant()" />
+                                                        <input type="hidden" name="tl" value="@tl" data-sync="tl" />
+                                                        @foreach (var name in Model.SelectedNames)
+                                                        {
+                                                            <input type="hidden" name="table" value="@name" />
+                                                        }
+                                                        <label class="tracker @(on ? "tracker-on" : "")" for="@boxId">
+                                                            <input type="checkbox" id="@boxId" checked="@on" />
+                                                            <span>@label</span>
+                                                            @if (on)
+                                                            {
+                                                                <span class="tracker-meta">
+                                                                    @c.DeployedUtc(env)!.Value.ToLocalTime().ToString("MMM d")
+                                                                    @if (!string.IsNullOrWhiteSpace(c.DeployedBy(env)))
+                                                                    {
+                                                                        <span>&middot; @c.DeployedBy(env)</span>
+                                                                    }
+                                                                </span>
+                                                            }
+                                                        </label>
+                                                    </form>
+                                                }
+                                            </div>
+                                        }
+
+                                        <details class="mt-1">
+                                            <summary class="small-muted">SQL</summary>
+                                            <pre class="detail">@c.SqlText</pre>
+                                        </details>
+                                    </div>
+                                </li>
+                            }
+                            else if (entry.Deployment is { } d)
+                            {
+                                var toProd = d.Environment == DeploymentEnvironment.Production;
+                                var undone = d.Action == DeploymentAction.Unmarked;
+                                <li class="tl-item @(toProd ? "tl-prod" : "tl-dev") @(undone ? "tl-undo" : "")"
+                                    data-tl-kind="@kindToken" hidden="@(!shown)">
+                                    <span class="tl-dot" aria-hidden="true"></span>
+                                    <div class="tl-body">
+                                        <div class="tl-head">
+                                            <span class="tl-when">@d.MarkedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</span>
+                                            <span class="tl-who">@d.MarkedByUserName</span>
+                                        </div>
+                                        <div class="tl-title">
+                                            @(undone ? "Taken back out of " : "Moved to ")@(toProd ? "production" : "development")
+                                            @if (!string.IsNullOrWhiteSpace(d.ChangeTitle))
+                                            {
+                                                <span class="small-muted">&middot; @d.ChangeTitle</span>
+                                            }
+                                        </div>
+                                    </div>
+                                </li>
+                            }
+                        }
+                    </ol>
+
+                    <p class="small-muted mt-3 mb-0" id="tl-limit" hidden="@(visible.Count < TimelineFilter.DefaultTake)">
+                        Showing the latest @TimelineFilter.DefaultTake.
+                    </p>
                 }
             </div>
         </div>
     </div>
 
-    <div class="col-lg-9">
-        @if (!Model.HasSelection)
-        {
-            <div class="card">
-                <div class="card-body">
-                    <p class="mb-1">Pick one or more tables to see their structure.</p>
-                    <p class="small-muted mb-0">
-                        Tick them individually, or use <strong>Select all</strong>. A
-                        <span class="no-pk">!</span> marks a table with no primary key, which the
-                        generator skips.
-                    </p>
-                </div>
-            </div>
-        }
-
-        @foreach (var table in Model.Structure.Selected)
-        {
-            var className = Model.Names.ClassName(table);
-            var isMapping = Model.Names.IsMappingTable(table);
-
-            <div class="card">
-                <h2 class="d-flex justify-content-between align-items-center">
-                    <span class="mono">@table.QualifiedName</span>
-                    <span class="table-tags">
-                        <button type="button" class="btn btn-outline-secondary btn-xs"
-                                data-sample-for="@table.Name" data-sample-title="Sample INSERT for @table.QualifiedName">
-                            Sample insert
-                        </button>
-                        <span class="pill pill-queued" title="Class name the generator derives">@className</span>
-                        @if (isMapping)
+    @* ---- Tables ---- *@
+    <div class="tab-pane @(timelineActive ? "" : "show active")" id="tab-tables" role="tabpanel"
+         aria-labelledby="tab-tables-button" tabindex="0">
+        <div class="row g-3">
+            <div class="col-xl-2 col-lg-3">
+                <div class="card table-picker">
+                    <h2>Tables</h2>
+                    <div class="card-body">
+                        @if (tables.Count == 0)
                         {
-                            <span class="pill pill-running" title="Generated against BaseRelationData, with no manager">junction</span>
+                            <span class="muted">This database has no tables.</span>
                         }
-                        @if (!table.HasPrimaryKey)
+                        else
                         {
-                            <span class="pill pill-failed" title="The generator skips tables without a primary key">no primary key</span>
-                        }
-                    </span>
-                </h2>
-                <div class="card-body p-0">
-                    <table class="data schema-columns">
-                        <thead>
-                            <tr>
-                                <th style="width:2.5rem">#</th>
-                                <th>Column</th>
-                                <th>Type</th>
-                                <th style="width:5rem">Null</th>
-                                <th>Default</th>
-                                <th>Keys</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                        @{ var position = 0; }
-                        @foreach (var column in table.Columns)
-                        {
-                            var fk = SchemaDisplay.ForeignKeyFor(table, column);
-                            var def = SchemaDisplay.Default(column);
-                            position++;
-                            @* The position in the table, not sys.columns.column_id, which keeps
-                               gaps after a DROP COLUMN and would read as a missing column. *@
-                            <tr>
-                                <td class="small-muted">@position</td>
-                                <td class="mono">@column.Name</td>
-                                <td class="mono small-muted">@SchemaDisplay.SqlType(column)</td>
-                                <td class="small-muted">@(column.AllowDbNull ? "yes" : "no")</td>
-                                <td class="mono small-muted">@(def ?? "—")</td>
-                                <td>
-                                    @foreach (var trait in SchemaDisplay.Traits(column))
+                            <form asp-action="Schema" method="get" id="picker">
+                                <input type="hidden" name="id" value="@project.Id" />
+                                <input type="hidden" name="tl" value="@tl" data-sync="tl" />
+
+                                <div class="d-flex gap-2 mb-2">
+                                    <button type="button" class="btn btn-sm btn-outline-secondary flex-fill" data-pick="all">Select all</button>
+                                    <button type="button" class="btn btn-sm btn-outline-secondary flex-fill" data-pick="none">Clear</button>
+                                </div>
+
+                                <input type="search" class="form-control form-control-sm mb-2" id="filter"
+                                       placeholder="Filter tables" autocomplete="off" aria-label="Filter tables" />
+
+                                <div class="picker-list">
+                                    @foreach (var table in tables)
                                     {
-                                        <span class="trait trait-@trait.ToLowerInvariant()">@trait</span>
+                                        <label class="picker-row" data-name="@table.Name.ToLowerInvariant()">
+                                            <input type="checkbox" name="table" value="@table.Name"
+                                                   checked="@(Model.SelectedNames.Contains(table.Name))" />
+                                            <span class="picker-name mono">@table.Name</span>
+                                            <span class="picker-meta">
+                                                @table.ColumnCount
+                                                @if (!table.HasPrimaryKey)
+                                                {
+                                                    <span class="no-pk" title="No primary key: the generator skips this table">!</span>
+                                                }
+                                            </span>
+                                        </label>
                                     }
-                                    @if (fk is not null)
-                                    {
-                                        <a class="fk-target mono"
-                                           asp-action="Schema" asp-route-id="@project.Id"
-                                           asp-route-table="@fk.PrimaryKeyTableName"
-                                           title="Show @fk.PrimaryKeyTableName">
-                                            → @fk.PrimaryKeyTableName
-                                        </a>
-                                    }
-                                </td>
-                            </tr>
+                                </div>
+
+                                <button type="submit" class="btn btn-primary btn-sm w-100 mt-2">Show structure</button>
+                            </form>
                         }
-                        </tbody>
-                    </table>
-
-                    <div class="schema-extras">
-                        <div>
-                            <div class="extras-label">Primary key</div>
-                            @if (table.PrimaryKey is { } pk)
-                            {
-                                <div class="mono">@SchemaDisplay.ColumnList(pk.MemberColumns)</div>
-                                <div class="small-muted">@pk.Name@(pk.IsComposite ? " (composite)" : "")</div>
-                            }
-                            else
-                            {
-                                <span class="muted">none</span>
-                            }
-                        </div>
-
-                        <div>
-                            <div class="extras-label">Foreign keys</div>
-                            @if (table.ForeignKeys.Count == 0)
-                            {
-                                <span class="muted">none</span>
-                            }
-                            else
-                            {
-                                @foreach (var fk in table.ForeignKeys)
-                                {
-                                    <div class="mono">
-                                        @SchemaDisplay.ColumnList(fk.ForeignKeyMemberColumns)
-                                        →
-                                        <a asp-action="Schema" asp-route-id="@project.Id" asp-route-table="@fk.PrimaryKeyTableName">@fk.PrimaryKeyTableName</a>(@SchemaDisplay.ColumnList(fk.PrimaryKeyMemberColumns))
-                                    </div>
-                                    <div class="small-muted mb-1">@fk.Name</div>
-                                }
-                            }
-                        </div>
-
-                        <div>
-                            <div class="extras-label">Indexes</div>
-                            @if (table.Indexes.Count == 0)
-                            {
-                                <span class="muted">none</span>
-                            }
-                            else
-                            {
-                                @foreach (var index in table.Indexes)
-                                {
-                                    <div class="mono">@index.Name</div>
-                                    <div class="small-muted mb-1">
-                                        @SchemaDisplay.ColumnList(index.MemberColumns)
-                                        @(index.IsUnique ? " · unique" : "")@(index.IsClustered ? " · clustered" : "")@(index.IsPrimaryKey ? " · primary key" : "")
-                                    </div>
-                                }
-                            }
-                        </div>
                     </div>
                 </div>
             </div>
-        }
+
+            <div class="col-xl-10 col-lg-9">
+                @if (!Model.HasSelection)
+                {
+                    <div class="card">
+                        <div class="card-body">
+                            <p class="mb-1">Pick one or more tables to see their structure, CREATE TABLE script and stored procedures.</p>
+                            <p class="small-muted mb-0">
+                                Tick them individually, or use <strong>Select all</strong>. A
+                                <span class="no-pk">!</span> marks a table with no primary key, which the
+                                generator skips.
+                            </p>
+                        </div>
+                    </div>
+                }
+
+                @for (var i = 0; i < Model.TableScripts.Count; i++)
+                {
+                    var scripts = Model.TableScripts[i];
+                    var table = scripts.Table;
+                    var procedures = scripts.Procedures;
+                    var className = Model.Names.ClassName(table);
+                    var isMapping = Model.Names.IsMappingTable(table);
+
+                    <section class="table-block" aria-label="@table.QualifiedName">
+                        <div class="table-block-head">
+                            <h2 class="mono">@table.QualifiedName</h2>
+                            <span class="table-tags">
+                                <button type="button" class="btn btn-outline-secondary btn-xs"
+                                        data-sample-for="@($"insert-{i}")" data-sample-title="Sample INSERT for @table.QualifiedName">
+                                    Sample insert
+                                </button>
+                                <span class="pill pill-queued" title="Class name the generator derives">@className</span>
+                                @if (isMapping)
+                                {
+                                    <span class="pill pill-running" title="Generated against BaseRelationData, with no manager">junction</span>
+                                }
+                                @if (!table.HasPrimaryKey)
+                                {
+                                    <span class="pill pill-failed" title="The generator skips tables without a primary key">no primary key</span>
+                                }
+                            </span>
+                        </div>
+
+                        <div class="row g-3">
+                            @* Structure *@
+                            <div class="col-xxl-5 col-12">
+                                <div class="card h-100 mb-0">
+                                    <h3>Structure</h3>
+                                    <div class="card-body p-0">
+                                        <div class="table-responsive">
+                                            <table class="data schema-columns">
+                                                <thead>
+                                                    <tr>
+                                                        <th style="width:2.5rem">#</th>
+                                                        <th>Column</th>
+                                                        <th>Type</th>
+                                                        <th style="width:5rem">Null</th>
+                                                        <th>Default</th>
+                                                        <th>Keys</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                @{ var position = 0; }
+                                                @foreach (var column in table.Columns)
+                                                {
+                                                    var fk = SchemaDisplay.ForeignKeyFor(table, column);
+                                                    var def = SchemaDisplay.Default(column);
+                                                    position++;
+                                                    @* The position in the table, not sys.columns.column_id, which keeps
+                                                       gaps after a DROP COLUMN and would read as a missing column. *@
+                                                    <tr>
+                                                        <td class="small-muted">@position</td>
+                                                        <td class="mono">@column.Name</td>
+                                                        <td class="mono small-muted">@SchemaDisplay.SqlType(column)</td>
+                                                        <td class="small-muted">@(column.AllowDbNull ? "yes" : "no")</td>
+                                                        <td class="mono small-muted">@(def ?? "—")</td>
+                                                        <td>
+                                                            @foreach (var trait in SchemaDisplay.Traits(column))
+                                                            {
+                                                                <span class="trait trait-@trait.ToLowerInvariant()">@trait</span>
+                                                            }
+                                                            @if (fk is not null)
+                                                            {
+                                                                <a class="fk-target mono" data-keep-tl
+                                                                   asp-action="Schema" asp-route-id="@project.Id"
+                                                                   asp-route-table="@fk.PrimaryKeyTableName" asp-route-tl="@tl"
+                                                                   title="Show @fk.PrimaryKeyTableName">
+                                                                    → @fk.PrimaryKeyTableName
+                                                                </a>
+                                                            }
+                                                        </td>
+                                                    </tr>
+                                                }
+                                                </tbody>
+                                            </table>
+                                        </div>
+
+                                        <div class="schema-extras">
+                                            <div>
+                                                <div class="extras-label">Primary key</div>
+                                                @if (table.PrimaryKey is { } pk)
+                                                {
+                                                    <div class="mono">@SchemaDisplay.ColumnList(pk.MemberColumns)</div>
+                                                    <div class="small-muted">@pk.Name@(pk.IsComposite ? " (composite)" : "")</div>
+                                                }
+                                                else
+                                                {
+                                                    <span class="muted">none</span>
+                                                }
+                                            </div>
+
+                                            <div>
+                                                <div class="extras-label">Foreign keys</div>
+                                                @if (table.ForeignKeys.Count == 0)
+                                                {
+                                                    <span class="muted">none</span>
+                                                }
+                                                else
+                                                {
+                                                    @foreach (var fk in table.ForeignKeys)
+                                                    {
+                                                        <div class="mono">
+                                                            @SchemaDisplay.ColumnList(fk.ForeignKeyMemberColumns)
+                                                            →
+                                                            <a asp-action="Schema" asp-route-id="@project.Id" asp-route-table="@fk.PrimaryKeyTableName"
+                                                               asp-route-tl="@tl" data-keep-tl>@fk.PrimaryKeyTableName</a>(@SchemaDisplay.ColumnList(fk.PrimaryKeyMemberColumns))
+                                                        </div>
+                                                        <div class="small-muted mb-1">@fk.Name</div>
+                                                    }
+                                                }
+                                            </div>
+
+                                            <div>
+                                                <div class="extras-label">Indexes</div>
+                                                @if (table.Indexes.Count == 0)
+                                                {
+                                                    <span class="muted">none</span>
+                                                }
+                                                else
+                                                {
+                                                    @foreach (var index in table.Indexes)
+                                                    {
+                                                        <div class="mono">@index.Name</div>
+                                                        <div class="small-muted mb-1">
+                                                            @SchemaDisplay.ColumnList(index.MemberColumns)
+                                                            @(index.IsUnique ? " · unique" : "")@(index.IsClustered ? " · clustered" : "")@(index.IsPrimaryKey ? " · primary key" : "")
+                                                        </div>
+                                                    }
+                                                }
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            @* CREATE TABLE *@
+                            <div class="col-xxl-4 col-xl-6">
+                                <div class="card h-100 mb-0 code-card">
+                                    <h3 class="d-flex justify-content-between align-items-center">
+                                        <span>CREATE TABLE</span>
+                                        <span class="code-actions">
+                                            <button type="button" class="btn btn-outline-secondary btn-xs" data-copy-from="create-@i">Copy</button>
+                                            <button type="button" class="btn btn-outline-secondary btn-xs"
+                                                    data-sample-for="@($"create-{i}")" data-sample-title="CREATE TABLE for @table.QualifiedName">Expand</button>
+                                        </span>
+                                    </h3>
+                                    <pre class="code-box" id="create-@i" data-sample="@($"create-{i}")">@scripts.CreateTable</pre>
+                                </div>
+                            </div>
+
+                            @* Stored procedures *@
+                            <div class="col-xxl-3 col-xl-6">
+                                <div class="card h-100 mb-0 code-card">
+                                    <h3 class="d-flex justify-content-between align-items-center">
+                                        <span>
+                                            Stored procedures
+                                            @if (procedures.HasScript)
+                                            {
+                                                <span class="tab-count" title="Procedures the generator creates for this table">@procedures.ProcedureNames.Count</span>
+                                            }
+                                        </span>
+                                        @if (procedures.HasScript)
+                                        {
+                                            <span class="code-actions">
+                                                <button type="button" class="btn btn-outline-secondary btn-xs" data-copy-from="procs-@i">Copy</button>
+                                                <button type="button" class="btn btn-outline-secondary btn-xs"
+                                                        data-sample-for="@($"procs-{i}")" data-sample-title="Stored procedures for @table.QualifiedName">Expand</button>
+                                            </span>
+                                        }
+                                    </h3>
+                                    @if (procedures.HasScript)
+                                    {
+                                        <details class="proc-list">
+                                            <summary class="small-muted">
+                                                Generated with this project's settings, as in the code archive
+                                            </summary>
+                                            <ul class="mono">
+                                                @foreach (var procedure in procedures.ProcedureNames)
+                                                {
+                                                    <li>@procedure</li>
+                                                }
+                                            </ul>
+                                        </details>
+                                        <pre class="code-box" id="procs-@i" data-sample="@($"procs-{i}")">@procedures.Script</pre>
+                                    }
+                                    else
+                                    {
+                                        <div class="card-body">
+                                            <span class="muted">No procedures: @procedures.SkipReason.</span>
+                                        </div>
+                                    }
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+                }
+            </div>
+        </div>
     </div>
 </div>
 
 @* Payloads for the modal. Rendered as escaped text and read back with textContent, so a
    table name, column name or script cannot break out of the markup. *@
 <div class="d-none" id="sample-store">
-    @foreach (var table in Model.Structure.Selected)
+    @for (var i = 0; i < Model.TableScripts.Count; i++)
     {
-        <pre data-sample="@table.Name">@SampleInsertBuilder.Build(table)</pre>
+        <pre data-sample="@($"insert-{i}")">@SampleInsertBuilder.Build(Model.TableScripts[i].Table)</pre>
     }
     @if (Model.HasSelection)
     {
@@ -558,42 +711,166 @@
     @if (Model.DevPending is { } devScript)
     {
         <pre data-sample="__dev__">@devScript.Sql</pre>
+        if (devScript.SqlWithProcedures is { } devWithProcedures)
+        {
+            <pre data-sample="__dev_procs__">@devWithProcedures</pre>
+        }
     }
     @if (Model.ProductionPending is { } prodScript)
     {
         <pre data-sample="__prod__">@prodScript.Sql</pre>
+        if (prodScript.SqlWithProcedures is { } prodWithProcedures)
+        {
+            <pre data-sample="__prod_procs__">@prodWithProcedures</pre>
+        }
     }
 </div>
 
-@{
-    var modalBlock = true;
-}
-@if (modalBlock)
-{
-    <div class="modal fade" id="sample-modal" tabindex="-1" aria-labelledby="sample-modal-title" aria-hidden="true">
-        <div class="modal-dialog modal-lg modal-dialog-scrollable">
-            <div class="modal-content">
-                <div class="modal-header">
-                    <h5 class="modal-title" id="sample-modal-title">Sample insert</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+<div class="modal fade" id="sample-modal" tabindex="-1" aria-labelledby="sample-modal-title" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="sample-modal-title">Sample insert</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <div class="form-check sample-option" id="sample-option" hidden>
+                    <input class="form-check-input" type="checkbox" id="sample-option-input" />
+                    <label class="form-check-label" for="sample-option-input" id="sample-option-label"></label>
                 </div>
-                <div class="modal-body">
-                    <pre class="detail sample-sql" id="sample-sql"></pre>
-                </div>
-                <div class="modal-footer justify-content-between">
-                    <span class="small-muted" id="sample-copy-status" role="status" aria-live="polite"></span>
-                    <span>
-                        <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Close</button>
-                        <button type="button" class="btn btn-primary btn-sm" id="sample-copy">Copy</button>
-                    </span>
-                </div>
+                <pre class="detail sample-sql" id="sample-sql"></pre>
+            </div>
+            <div class="modal-footer justify-content-between">
+                <span class="small-muted" id="sample-copy-status" role="status" aria-live="polite"></span>
+                <span>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Close</button>
+                    <button type="button" class="btn btn-primary btn-sm" id="sample-copy">Copy</button>
+                </span>
             </div>
         </div>
     </div>
+</div>
+
+@functions {
+    /// <summary>
+    /// The modal's offer to append stored procedures to a pending script, naming the tables;
+    /// null when there is nothing to offer.
+    /// </summary>
+    private static string? ProcedureOptionLabel(PendingScript? script)
+    {
+        if (script is not { CanAppendProcedures: true })
+        {
+            return null;
+        }
+
+        const int listed = 4;
+        var tables = script.ProcedureTables;
+        var names = string.Join(", ", tables.Take(listed));
+        var more = tables.Count > listed ? $" and {tables.Count - listed} more" : string.Empty;
+
+        return $"Append the stored procedures of the {tables.Count} changed table{(tables.Count == 1 ? "" : "s")}: {names}{more}";
+    }
 }
 
 @section Scripts {
     <script>
+        // Copies text to the clipboard. The Clipboard API needs a secure context, so without one
+        // the text is selected instead, to be copied by hand. Returns whether it was copied.
+        async function copyText(text, element) {
+            try {
+                await navigator.clipboard.writeText(text);
+                return true;
+            } catch {
+                const range = document.createRange();
+                range.selectNodeContents(element);
+                const selection = window.getSelection();
+                selection.removeAllRanges();
+                selection.addRange(range);
+                return false;
+            }
+        }
+
+        // Keeps the open tab and the timeline filter in the address, so a reload or a shared
+        // link opens the same view. An empty value removes the parameter.
+        function setAddressParam(name, value) {
+            const url = new URL(window.location.href);
+            if (value) { url.searchParams.set(name, value); } else { url.searchParams.delete(name); }
+            history.replaceState(null, '', url);
+        }
+
+        // Updates the hidden inputs that carry a value through the page's forms, so whatever the
+        // form returns to shows the same view. An empty one is disabled, leaving it out of the
+        // request rather than sending it blank.
+        function setFormParam(name, value) {
+            document.querySelectorAll('input[data-sync="' + name + '"]').forEach(function (input) {
+                input.value = value;
+                input.disabled = value === '';
+            });
+        }
+
+        setFormParam('tl', '@(tl ?? "")');
+
+        // Tabs: remember the open tab.
+        (function () {
+            document.querySelectorAll('#schema-tabs [data-bs-toggle="tab"]').forEach(function (button) {
+                button.addEventListener('shown.bs.tab', function () {
+                    const tab = button.dataset.tab;
+                    setAddressParam('tab', tab === '@SchemaTab.Tables' ? '' : tab);
+                    setFormParam('tab', tab);
+                });
+            });
+        })();
+
+        // Timeline filter: each kind can be switched on or off. The page holds the newest
+        // entries of every kind, so the newest of whichever kinds are on can be shown without
+        // asking the server again.
+        (function () {
+            const list = document.getElementById('timeline');
+            const toggles = Array.from(document.querySelectorAll('input[data-tl-kind]'));
+            if (toggles.length === 0) { return; }
+
+            const empty = document.getElementById('tl-empty');
+            const limit = document.getElementById('tl-limit');
+            const take = list ? parseInt(list.dataset.take, 10) : 0;
+            const allKinds = toggles.map(t => t.dataset.tlKind);
+
+            function apply() {
+                const on = toggles.filter(t => t.checked).map(t => t.dataset.tlKind);
+                let shown = 0;
+
+                if (list) {
+                    list.querySelectorAll('.tl-item').forEach(function (item) {
+                        const visible = on.includes(item.dataset.tlKind) && shown < take;
+                        item.hidden = !visible;
+                        if (visible) { shown++; }
+                    });
+                    list.hidden = shown === 0;
+                }
+
+                if (empty) {
+                    empty.hidden = shown > 0;
+                    empty.textContent = on.length === 0
+                        ? 'Pick at least one kind to show.'
+                        : 'Nothing of the chosen kinds has happened yet.';
+                }
+
+                if (limit) { limit.hidden = shown < take; }
+
+                // Written as TimelineFilter.Format writes it: nothing for every kind, none for none.
+                const value = on.length === allKinds.length ? '' : (on.length === 0 ? 'none' : on.join(','));
+                setAddressParam('tl', value);
+                setFormParam('tl', value);
+
+                document.querySelectorAll('a[data-keep-tl]').forEach(function (link) {
+                    const url = new URL(link.href, window.location.href);
+                    if (value) { url.searchParams.set('tl', value); } else { url.searchParams.delete('tl'); }
+                    link.href = url.pathname + url.search;
+                });
+            }
+
+            toggles.forEach(t => t.addEventListener('change', apply));
+        })();
+
         // Select all / clear act on the rows the filter currently shows, so filtering then
         // selecting all picks what you can see rather than the whole database.
         (function () {
@@ -628,45 +905,75 @@
             });
         })();
 
-        // Sample INSERT modal, with copy-to-clipboard.
+        // Copy buttons next to the CREATE TABLE and stored procedure boxes.
         (function () {
-            const store = document.getElementById('sample-store');
+            document.querySelectorAll('[data-copy-from]').forEach(function (button) {
+                const label = button.textContent;
+
+                button.addEventListener('click', async function () {
+                    const source = document.getElementById(button.dataset.copyFrom);
+                    if (!source) { return; }
+
+                    const copied = await copyText(source.textContent, source);
+                    button.textContent = copied ? 'Copied' : 'Selected';
+                    setTimeout(function () { button.textContent = label; }, 1500);
+                });
+            });
+        })();
+
+        // The script modal, with copy-to-clipboard. A button may offer an alternative payload —
+        // the pending scripts with the changed tables' stored procedures appended — behind a
+        // checkbox in the dialog.
+        (function () {
             const modalEl = document.getElementById('sample-modal');
-            if (!store || !modalEl) { return; }
+            if (!modalEl) { return; }
 
             const modal = new bootstrap.Modal(modalEl);
             const sqlEl = document.getElementById('sample-sql');
             const titleEl = document.getElementById('sample-modal-title');
             const statusEl = document.getElementById('sample-copy-status');
+            const option = document.getElementById('sample-option');
+            const optionInput = document.getElementById('sample-option-input');
+            const optionLabel = document.getElementById('sample-option-label');
+
+            // Looked up by comparing values rather than building a selector, so no key can
+            // break the lookup.
+            const payload = key => Array.from(document.querySelectorAll('[data-sample]'))
+                .find(el => el.dataset.sample === key);
+
+            let current = null;
+
+            function show(key) {
+                const source = payload(key);
+                sqlEl.textContent = source ? source.textContent : '';
+                statusEl.textContent = '';
+            }
 
             document.querySelectorAll('[data-sample-for]').forEach(function (button) {
                 button.addEventListener('click', function () {
-                    const source = store.querySelector('[data-sample="' + button.dataset.sampleFor + '"]');
-                    if (!source) { return; }
+                    if (!payload(button.dataset.sampleFor)) { return; }
 
-                    sqlEl.textContent = source.textContent;
+                    current = button;
                     titleEl.textContent = button.dataset.sampleTitle || 'Sample insert';
-                    statusEl.textContent = '';
+
+                    const alternative = button.dataset.sampleAlt;
+                    option.hidden = !(alternative && payload(alternative));
+                    optionInput.checked = false;
+                    optionLabel.textContent = button.dataset.sampleAltLabel || '';
+
+                    show(button.dataset.sampleFor);
                     modal.show();
                 });
             });
 
-            document.getElementById('sample-copy').addEventListener('click', async function () {
-                const text = sqlEl.textContent;
+            optionInput.addEventListener('change', function () {
+                if (!current) { return; }
+                show(optionInput.checked ? current.dataset.sampleAlt : current.dataset.sampleFor);
+            });
 
-                try {
-                    await navigator.clipboard.writeText(text);
-                    statusEl.textContent = 'Copied to the clipboard.';
-                } catch {
-                    // The Clipboard API needs a secure context; fall back to selecting the text
-                    // so the statement can still be copied by hand.
-                    const range = document.createRange();
-                    range.selectNodeContents(sqlEl);
-                    const selection = window.getSelection();
-                    selection.removeAllRanges();
-                    selection.addRange(range);
-                    statusEl.textContent = 'Selected — press Ctrl/Cmd+C to copy.';
-                }
+            document.getElementById('sample-copy').addEventListener('click', async function () {
+                const copied = await copyText(sqlEl.textContent, sqlEl);
+                statusEl.textContent = copied ? 'Copied to the clipboard.' : 'Selected — press Ctrl/Cmd+C to copy.';
             });
         })();
     </script>

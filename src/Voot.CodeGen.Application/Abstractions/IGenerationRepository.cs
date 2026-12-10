@@ -21,6 +21,13 @@ public interface IGenerationRepository
         Guid projectId, int take = 50, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// The latest changes of one outcome, newest first: those that failed, or those that did not
+    /// (applied, or still waiting to run).
+    /// </summary>
+    Task<IReadOnlyList<ChangeRequest>> GetChangeRequestsByOutcomeAsync(
+        Guid projectId, bool failed, int take, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Records a change moving into, or out of, an environment: updates the change's state and
     /// appends to the deployment log in one transaction.
     /// </summary>

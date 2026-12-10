@@ -58,9 +58,7 @@ public sealed class CodeGenerator : ICodeGenerator
                 continue;
             }
 
-            var unsupported = table.Columns
-                .Where(c => !Naming.SqlTypeMap.IsKnown(c.NativeType))
-                .ToList();
+            var unsupported = TableProcedures.UnsupportedColumns(table);
 
             if (unsupported.Count > 0)
             {

@@ -8,11 +8,21 @@ namespace Voot.CodeGen.Application.Models;
 /// <param name="Text">That line, trimmed, for the message.</param>
 public sealed record ScriptIssue(int Line, string Text);
 
+/// <summary>A table named in a script, as written there.</summary>
+/// <param name="Schema">The schema part of the name, or null when the name was not qualified.</param>
+/// <param name="Name">The table's name, without brackets or quotes.</param>
+/// <param name="IsDefinite">
+/// True for a table a <c>CREATE</c>, <c>ALTER</c> or <c>DROP TABLE</c> names. False for the
+/// target of <c>sp_rename</c>, which may be some other kind of object.
+/// </param>
+public sealed record TableReference(string? Schema, string Name, bool IsDefinite);
+
 /// <summary>
-/// Finds statements that switch to, create, alter or drop a database. A script uploaded for a
-/// project has to run against that project's database, but scripts exported from SQL Server
-/// Management Studio usually start with <c>USE [SourceDatabase]</c>, which would silently apply
-/// the rest of the script to a different database on the same server.
+/// Reads a script without running it. Finds statements that switch to, create, alter or drop a
+/// database: a script uploaded for a project has to run against that project's database, but
+/// scripts exported from SQL Server Management Studio usually start with
+/// <c>USE [SourceDatabase]</c>, which would silently apply the rest of the script to a different
+/// database on the same server. Also finds the tables a script changes.
 /// </summary>
 public static partial class SqlScriptInspector
 {
@@ -37,6 +47,323 @@ public static partial class SqlScriptInspector
 
         return issues;
     }
+
+    /// <summary>
+    /// The tables a script creates, alters, drops or renames, in the order they appear. Used for
+    /// changes applied before the tables a change touched were recorded, so it reads the text
+    /// rather than the database: a table changed indirectly, by dynamic SQL or a procedure
+    /// call, is not found. Temporary tables are left out.
+    /// </summary>
+    public static IReadOnlyList<TableReference> FindTableReferences(string script)
+    {
+        if (string.IsNullOrEmpty(script))
+        {
+            return [];
+        }
+
+        var code = MaskNonCode(script);
+        var found = new List<TableReference>();
+
+        foreach (Match match in TableStatement().Matches(code))
+        {
+            var position = match.Index + match.Length;
+            var isDrop = match.Groups["verb"].Value.Equals("DROP", StringComparison.OrdinalIgnoreCase);
+
+            if (isDrop && IfExists().Match(code, position) is { Success: true } guard)
+            {
+                position = guard.Index + guard.Length;
+            }
+
+            // DROP TABLE takes a comma-separated list; CREATE and ALTER name a single table.
+            while (ReadMultipartName(script, ref position) is { Count: > 0 } parts)
+            {
+                if (!parts[^1].StartsWith('#'))
+                {
+                    found.Add(new TableReference(parts.Count >= 2 ? NullIfEmpty(parts[^2]) : null, parts[^1], true));
+                }
+
+                var next = SkipTrivia(script, position);
+
+                if (!isDrop || next >= script.Length || script[next] != ',')
+                {
+                    break;
+                }
+
+                position = next + 1;
+            }
+        }
+
+        foreach (Match match in RenameCall().Matches(code))
+        {
+            found.AddRange(ReadRename(script, match.Index + match.Length));
+        }
+
+        return found;
+    }
+
+    /// <summary>
+    /// The tables an <c>sp_rename</c> call touches: the table owning a renamed column or index,
+    /// or, for an object rename, the old and the new name.
+    /// </summary>
+    private static IEnumerable<TableReference> ReadRename(string script, int position)
+    {
+        var arguments = ReadStringArguments(script, position);
+
+        var objectName = Argument(arguments, 0, "@objname");
+        var newName = Argument(arguments, 1, "@newname");
+        var objectType = Argument(arguments, 2, "@objtype")?.Trim().ToUpperInvariant();
+
+        if (objectName is null)
+        {
+            yield break;
+        }
+
+        var parts = SplitQualifiedName(objectName);
+
+        if (objectType is "COLUMN" or "INDEX" or "STATISTICS")
+        {
+            if (parts.Count >= 2)
+            {
+                yield return new TableReference(parts.Count >= 3 ? NullIfEmpty(parts[^3]) : null, parts[^2], false);
+            }
+        }
+        else if (objectType is null or "OBJECT" && parts.Count >= 1)
+        {
+            var schema = parts.Count >= 2 ? NullIfEmpty(parts[^2]) : null;
+            yield return new TableReference(schema, parts[^1], false);
+
+            if (newName is not null && SplitQualifiedName(newName) is { Count: > 0 } renamed)
+            {
+                yield return new TableReference(schema, renamed[^1], false);
+            }
+        }
+    }
+
+    private static string? Argument(List<(string? Name, string? Value)> arguments, int position, string name)
+    {
+        var named = arguments.FirstOrDefault(a => string.Equals(a.Name, name, StringComparison.OrdinalIgnoreCase));
+
+        if (named.Name is not null)
+        {
+            return named.Value;
+        }
+
+        return position < arguments.Count && arguments[position].Name is null ? arguments[position].Value : null;
+    }
+
+    /// <summary>
+    /// Reads up to three procedure arguments. A string literal's value is returned; an argument
+    /// that is not a literal, such as a variable, is returned as null.
+    /// </summary>
+    private static List<(string? Name, string? Value)> ReadStringArguments(string script, int position)
+    {
+        var arguments = new List<(string?, string?)>();
+        var i = position;
+
+        while (arguments.Count < 3)
+        {
+            i = SkipTrivia(script, i);
+            string? name = null;
+
+            if (i < script.Length && script[i] == '@' && ParameterAssignment().Match(script, i) is { Success: true } assignment)
+            {
+                name = assignment.Groups["name"].Value;
+                i = SkipTrivia(script, assignment.Index + assignment.Length);
+            }
+
+            if (i < script.Length && (script[i] is 'N' or 'n') && i + 1 < script.Length && script[i + 1] == '\'')
+            {
+                i++;
+            }
+
+            string? value = null;
+
+            if (i < script.Length && script[i] == '\'')
+            {
+                value = ReadDelimited(script, ref i, '\'');
+            }
+            else
+            {
+                // Not a literal: skip to the next comma or the end of the statement.
+                while (i < script.Length && script[i] is not (',' or ';' or '\n'))
+                {
+                    i++;
+                }
+            }
+
+            arguments.Add((name, value));
+            i = SkipTrivia(script, i);
+
+            if (i >= script.Length || script[i] != ',')
+            {
+                break;
+            }
+
+            i++;
+        }
+
+        return arguments;
+    }
+
+    /// <summary>
+    /// Reads a dotted name such as <c>dbo.Invoice</c>, <c>[dbo].[Invoice]</c> or
+    /// <c>db..Invoice</c> starting at <paramref name="position"/>, and moves past it. An omitted
+    /// part reads as an empty string; nothing readable gives an empty list.
+    /// </summary>
+    private static List<string> ReadMultipartName(string script, ref int position)
+    {
+        var parts = new List<string>();
+        var i = SkipTrivia(script, position);
+
+        while (i < script.Length)
+        {
+            string? part;
+
+            if (script[i] is '[')
+            {
+                part = ReadDelimited(script, ref i, ']');
+            }
+            else if (script[i] is '"')
+            {
+                part = ReadDelimited(script, ref i, '"');
+            }
+            else if (IsIdentifierStart(script[i]))
+            {
+                var start = i;
+
+                while (i < script.Length && IsIdentifierPart(script[i]))
+                {
+                    i++;
+                }
+
+                part = script[start..i];
+            }
+            else if (script[i] == '.' && parts.Count > 0)
+            {
+                // An omitted part, as in db..Invoice: the dot after it is read below.
+                part = string.Empty;
+            }
+            else
+            {
+                break;
+            }
+
+            if (part is null)
+            {
+                break;
+            }
+
+            parts.Add(part);
+
+            var next = SkipTrivia(script, i);
+
+            if (next < script.Length && script[next] == '.')
+            {
+                i = SkipTrivia(script, next + 1);
+                continue;
+            }
+
+            break;
+        }
+
+        position = i;
+        return parts;
+    }
+
+    /// <summary>Splits a name held in a string, such as <c>'[dbo].[Invoice].[Total]'</c>, into its parts.</summary>
+    private static List<string> SplitQualifiedName(string value)
+    {
+        var position = 0;
+        return ReadMultipartName(value, ref position);
+    }
+
+    /// <summary>
+    /// Reads a bracketed, quoted or string-literal token starting at its opening character, where
+    /// a doubled closing character is an escape. Returns null when it is never closed.
+    /// </summary>
+    private static string? ReadDelimited(string script, ref int i, char close)
+    {
+        var builder = new StringBuilder();
+        i++;
+
+        while (i < script.Length)
+        {
+            if (script[i] == close)
+            {
+                if (i + 1 < script.Length && script[i + 1] == close)
+                {
+                    builder.Append(close);
+                    i += 2;
+                    continue;
+                }
+
+                i++;
+                return builder.ToString();
+            }
+
+            builder.Append(script[i]);
+            i++;
+        }
+
+        return null;
+    }
+
+    /// <summary>Moves past whitespace and comments.</summary>
+    private static int SkipTrivia(string script, int i)
+    {
+        while (i < script.Length)
+        {
+            if (char.IsWhiteSpace(script[i]))
+            {
+                i++;
+            }
+            else if (script[i] == '-' && i + 1 < script.Length && script[i + 1] == '-')
+            {
+                while (i < script.Length && script[i] != '\n')
+                {
+                    i++;
+                }
+            }
+            else if (script[i] == '/' && i + 1 < script.Length && script[i + 1] == '*')
+            {
+                var depth = 0;
+
+                while (i < script.Length)
+                {
+                    if (script[i] == '/' && i + 1 < script.Length && script[i + 1] == '*')
+                    {
+                        depth++;
+                        i += 2;
+                    }
+                    else if (script[i] == '*' && i + 1 < script.Length && script[i + 1] == '/')
+                    {
+                        i += 2;
+
+                        if (--depth == 0)
+                        {
+                            break;
+                        }
+                    }
+                    else
+                    {
+                        i++;
+                    }
+                }
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        return i;
+    }
+
+    private static bool IsIdentifierStart(char c) => char.IsLetter(c) || c is '_' or '#' or '@';
+
+    private static bool IsIdentifierPart(char c) => char.IsLetterOrDigit(c) || c is '_' or '#' or '@' or '$';
+
+    private static string? NullIfEmpty(string value) => value.Length == 0 ? null : value;
 
     /// <summary>
     /// Blanks out comments, string literals and delimited identifiers, keeping line breaks, so
@@ -135,4 +462,20 @@ public static partial class SqlScriptInspector
         @"(?<![\w@#$])(?:USE|(?:CREATE|ALTER|DROP)\s+DATABASE(?!\s+(?:SCOPED|AUDIT|ENCRYPTION|CURRENT)(?![\w@#$])))(?![\w@#$])",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex DatabaseStatement();
+
+    // Matched against masked code, so a keyword inside a string, comment or bracketed name is
+    // not a statement. CREATE TYPE ... AS TABLE and DECLARE @t TABLE do not match.
+    [GeneratedRegex(
+        @"(?<![\w@#$])(?<verb>CREATE|ALTER|DROP)\s+TABLE(?![\w@#$])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex TableStatement();
+
+    [GeneratedRegex(@"\G\s*IF\s+EXISTS(?![\w@#$])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex IfExists();
+
+    [GeneratedRegex(@"(?<![\w@#$])sp_rename(?![\w@#$])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex RenameCall();
+
+    [GeneratedRegex(@"\G(?<name>@[\w@#$]+)\s*=", RegexOptions.CultureInvariant)]
+    private static partial Regex ParameterAssignment();
 }

@@ -22,13 +22,13 @@ public sealed class GenerationRepository(ISqlConnectionFactory connectionFactory
             INSERT INTO [dbo].[ChangeRequests]
                 ([Id], [ProjectId], [SubmittedByUserId], [SubmittedByUserName], [Title], [SqlText],
                  [Status], [SubmittedUtc], [AppliedUtc], [BatchesExecuted], [RowsAffected],
-                 [ErrorMessage], [ErrorNumber], [ErrorLineNumber], [StructureSummary],
+                 [ErrorMessage], [ErrorNumber], [ErrorLineNumber], [StructureSummary], [AffectedTables],
                  [DeployedToDevUtc], [DeployedToDevByUserName],
                  [DeployedToProductionUtc], [DeployedToProductionByUserName])
             VALUES
                 (@Id, @ProjectId, @SubmittedByUserId, @SubmittedByUserName, @Title, @SqlText,
                  @Status, @SubmittedUtc, @AppliedUtc, @BatchesExecuted, @RowsAffected,
-                 @ErrorMessage, @ErrorNumber, @ErrorLineNumber, @StructureSummary,
+                 @ErrorMessage, @ErrorNumber, @ErrorLineNumber, @StructureSummary, @AffectedTables,
                  @DeployedToDevUtc, @DeployedToDevByUserName,
                  @DeployedToProductionUtc, @DeployedToProductionByUserName);
             """,
@@ -50,7 +50,8 @@ public sealed class GenerationRepository(ISqlConnectionFactory connectionFactory
                 [ErrorMessage] = @ErrorMessage,
                 [ErrorNumber] = @ErrorNumber,
                 [ErrorLineNumber] = @ErrorLineNumber,
-                [StructureSummary] = @StructureSummary
+                [StructureSummary] = @StructureSummary,
+                [AffectedTables] = @AffectedTables
             WHERE [Id] = @Id;
             """,
             request,
@@ -79,6 +80,32 @@ public sealed class GenerationRepository(ISqlConnectionFactory connectionFactory
             ORDER BY [SubmittedUtc] DESC;
             """,
             new { projectId, take },
+            cancellationToken: cancellationToken));
+
+        return [.. rows];
+    }
+
+    public async Task<IReadOnlyList<ChangeRequest>> GetChangeRequestsByOutcomeAsync(
+        Guid projectId, bool failed, int take, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await connectionFactory.OpenAsync(cancellationToken);
+
+        // A change that has not failed is either applied or still waiting to run.
+        var sql = failed
+            ? """
+              SELECT TOP (@take) * FROM [dbo].[ChangeRequests]
+              WHERE [ProjectId] = @projectId AND [Status] = @failedStatus
+              ORDER BY [SubmittedUtc] DESC;
+              """
+            : """
+              SELECT TOP (@take) * FROM [dbo].[ChangeRequests]
+              WHERE [ProjectId] = @projectId AND [Status] <> @failedStatus
+              ORDER BY [SubmittedUtc] DESC;
+              """;
+
+        var rows = await connection.QueryAsync<ChangeRequest>(new CommandDefinition(
+            sql,
+            new { projectId, take, failedStatus = (int)ChangeRequestStatus.Failed },
             cancellationToken: cancellationToken));
 
         return [.. rows];

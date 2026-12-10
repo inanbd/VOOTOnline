@@ -19,6 +19,13 @@ public sealed class ForeignKeyModel
     /// <summary>Columns on the parent table being referenced.</summary>
     public required IReadOnlyList<ColumnModel> PrimaryKeyMemberColumns { get; init; }
 
+    /// <summary>Schema of the referenced table; null when it was not read.</summary>
+    public string? PrimaryKeyTableOwner { get; init; }
+
+    public ReferentialAction DeleteAction { get; init; }
+
+    public ReferentialAction UpdateAction { get; init; }
+
     public override string ToString() =>
         $"{ForeignKeyTableName}({string.Join(',', ForeignKeyMemberColumns.Select(c => c.Name))}) -> {PrimaryKeyTableName}";
 }

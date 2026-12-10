@@ -2,6 +2,7 @@ using Voot.CodeGen.Application.Abstractions;
 using Voot.CodeGen.Application.Models;
 using Voot.CodeGen.Domain.Common;
 using Voot.CodeGen.Domain.Generation;
+using Voot.CodeGen.Domain.Schema;
 
 namespace Voot.CodeGen.Application.Services;
 
@@ -75,35 +76,53 @@ public sealed class DeploymentTrackingService(
     }
 
     /// <summary>The combined script for everything still outstanding in an environment.</summary>
+    /// <param name="currentSchema">
+    /// The project's database as it is now. When given, the script also comes in a version with
+    /// the stored procedures of the tables the pending changes touched appended.
+    /// </param>
     public async Task<PendingScript> GetPendingScriptAsync(
-        Guid projectId, DeploymentEnvironment environment, CancellationToken cancellationToken = default)
+        Guid projectId,
+        DeploymentEnvironment environment,
+        DatabaseModel? currentSchema = null,
+        CancellationToken cancellationToken = default)
     {
         var project = await access.RequireAccessAsync(projectId, cancellationToken);
         var pending = await repository.GetPendingChangesAsync(projectId, environment, cancellationToken);
+        var sql = PendingScriptBuilder.Build(project.Name, environment, pending, clock.UtcNow);
 
-        return new PendingScript(
-            environment,
-            pending.Count,
-            PendingScriptBuilder.Build(project.Name, environment, pending, clock.UtcNow));
+        var procedures = currentSchema is null || pending.Count == 0
+            ? null
+            : PendingScriptBuilder.BuildProcedureSection(
+                ChangedTableResolver.Resolve(pending, currentSchema), currentSchema, project.Settings);
+
+        return new PendingScript(environment, pending.Count, sql)
+        {
+            SqlWithProcedures = procedures is null ? null : sql + procedures.Sql,
+            ProcedureTables = procedures?.Tables ?? []
+        };
     }
 
     /// <summary>
-    /// SQL changes and deployment moves merged into one newest-first sequence, for the timeline.
+    /// SQL changes, failed changes and deployment moves merged into one newest-first sequence,
+    /// for the timeline. Each kind is read up to <paramref name="take"/> on its own, so whichever
+    /// kinds the timeline shows, the latest <paramref name="take"/> of them are all here; see
+    /// <see cref="TimelineFilter.Visible"/>.
     /// </summary>
     public async Task<IReadOnlyList<TimelineEntry>> GetTimelineAsync(
-        Guid projectId, int take = 40, CancellationToken cancellationToken = default)
+        Guid projectId, int take = TimelineFilter.DefaultTake, CancellationToken cancellationToken = default)
     {
         await access.RequireAccessAsync(projectId, cancellationToken);
 
-        var changes = await repository.GetChangeRequestsAsync(projectId, take, cancellationToken);
-        var moves = await repository.GetDeploymentLogAsync(projectId, take * 2, cancellationToken);
+        var changes = await repository.GetChangeRequestsByOutcomeAsync(projectId, failed: false, take, cancellationToken);
+        var failures = await repository.GetChangeRequestsByOutcomeAsync(projectId, failed: true, take, cancellationToken);
+        var moves = await repository.GetDeploymentLogAsync(projectId, take, cancellationToken);
 
-        var entries = new List<TimelineEntry>(changes.Count + moves.Count);
+        var entries = new List<TimelineEntry>(changes.Count + failures.Count + moves.Count);
 
-        entries.AddRange(changes.Select(c => new TimelineEntry(c.SubmittedUtc, c, null)));
+        entries.AddRange(changes.Concat(failures).Select(c => new TimelineEntry(c.SubmittedUtc, c, null)));
         entries.AddRange(moves.Select(m => new TimelineEntry(m.MarkedUtc, null, m)));
 
-        return [.. entries.OrderByDescending(e => e.OccurredUtc).Take(take)];
+        return [.. entries.OrderByDescending(e => e.OccurredUtc)];
     }
 }
 
@@ -111,16 +130,15 @@ public sealed class DeploymentTrackingService(
 public sealed record PendingScript(DeploymentEnvironment Environment, int Count, string Sql)
 {
     public bool IsEmpty => Count == 0;
-}
 
-/// <summary>
-/// One moment on the project timeline: either a SQL change or a deployment move. Exactly one
-/// of the two is set.
-/// </summary>
-public sealed record TimelineEntry(
-    DateTimeOffset OccurredUtc,
-    ChangeRequest? Change,
-    ChangeDeployment? Deployment)
-{
-    public bool IsChange => Change is not null;
+    /// <summary>
+    /// The script with the touched tables' stored procedures appended, or null when no pending
+    /// change touched a table that has procedures.
+    /// </summary>
+    public string? SqlWithProcedures { get; init; }
+
+    /// <summary>Qualified names of the tables whose procedures <see cref="SqlWithProcedures"/> appends.</summary>
+    public IReadOnlyList<string> ProcedureTables { get; init; } = [];
+
+    public bool CanAppendProcedures => SqlWithProcedures is not null;
 }
