@@ -104,6 +104,13 @@ public sealed class ColumnModel
     /// <summary>True for the internal columns SQL Server adds to graph node and edge tables.</summary>
     public bool IsGraphInternal { get; init; }
 
+    /// <summary>
+    /// For an internal graph column, the pseudo-column DDL names it by: <c>$node_id</c>,
+    /// <c>$edge_id</c>, <c>$from_id</c> or <c>$to_id</c>. Several internal columns can stand for
+    /// one pseudo-column, such as the object and row ids behind <c>$from_id</c>.
+    /// </summary>
+    public string? GraphPseudoColumn { get; init; }
+
     /// <summary>Name of the table this column belongs to; set by the schema reader.</summary>
     public string TableName { get; init; } = string.Empty;
 

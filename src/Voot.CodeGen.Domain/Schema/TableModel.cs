@@ -34,6 +34,12 @@ public sealed class TableModel
     /// <summary>The <c>PERIOD FOR SYSTEM_TIME</c> start and end columns of a system-versioned table.</summary>
     public (string Start, string End)? SystemTimePeriod { get; init; }
 
+    /// <summary>
+    /// How long a system-versioned table keeps its history, as the catalog states it, such as
+    /// <c>(6, "MONTH")</c>; null when it keeps it forever.
+    /// </summary>
+    public (int Count, string Unit)? HistoryRetention { get; init; }
+
     /// <summary>Special kinds of table, such as memory-optimized or graph tables.</summary>
     public TableFeatures Features { get; init; }
 

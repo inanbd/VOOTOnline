@@ -107,7 +107,8 @@ public sealed class StoredProcedureEmitter : EmitterBase
     {
         var owner = $"[{table.Owner}]";
 
-        writer.Line($"/****** Object: StoredProcedure {owner}.[{procedureName}] ******/");
+        // Block comments nest in T-SQL: a name holding /* or */ must not open or close one here.
+        writer.Line($"/****** Object: StoredProcedure {CommentSafe($"{owner}.[{procedureName}]")} ******/");
 
         if (context.Settings.IncludeDropStatements)
         {
@@ -123,6 +124,9 @@ public sealed class StoredProcedureEmitter : EmitterBase
         writer.Line("GO");
         writer.Line($"CREATE PROCEDURE {owner}.[{procedureName}]");
     }
+
+    private static string CommentSafe(string text) =>
+        text.Replace("/*", "/ *", StringComparison.Ordinal).Replace("*/", "* /", StringComparison.Ordinal);
 
     private static void WriteProcedureFooter(CodeWriter writer)
     {

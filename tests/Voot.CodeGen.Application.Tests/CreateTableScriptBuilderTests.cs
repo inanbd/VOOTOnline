@@ -522,6 +522,200 @@ public class CreateTableScriptBuilderTests
         Assert.Contains("    [Id] int NOT NULL\n) AS NODE;\nGO", sql, StringComparison.Ordinal);
     }
 
+    private static ColumnModel Graph(string name, string? pseudo, bool computed = false) => new()
+    {
+        Name = name, Ordinal = 0, NativeType = "bigint", DataType = SqlDataType.BigInt,
+        IsGraphInternal = true, GraphPseudoColumn = pseudo, IsComputed = computed, TableName = "T"
+    };
+
+    [Fact]
+    public void Scripts_an_edge_table_without_columns_of_its_own()
+    {
+        var sql = CreateTableScriptBuilder.Build(new TableModel
+        {
+            Name = "FriendOf", Owner = "dbo", ForeignKeys = [], Features = TableFeatures.GraphEdge,
+            Columns =
+            [
+                Graph("graph_id_1", "$edge_id"), Graph("$edge_id_1", "$edge_id", computed: true),
+                Graph("from_obj_id_1", "$from_id"), Graph("from_id_1", "$from_id"), Graph("$from_id_1", "$from_id", computed: true),
+                Graph("to_obj_id_1", "$to_id"), Graph("to_id_1", "$to_id"), Graph("$to_id_1", "$to_id", computed: true)
+            ]
+        });
+
+        Assert.Contains("\nCREATE TABLE [dbo].[FriendOf] AS EDGE;\nGO\n", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("(", sql.Split("CREATE TABLE [dbo]")[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Names_graph_columns_in_keys_and_indexes_by_their_pseudo_columns()
+    {
+        var fromObject = Graph("from_obj_id_1", "$from_id");
+        var from = Graph("from_id_1", "$from_id");
+        var toObject = Graph("to_obj_id_1", "$to_id");
+        var to = Graph("to_id_1", "$to_id");
+        var weight = Column("W", "int", nullable: true);
+        var sql = CreateTableScriptBuilder.Build(new TableModel
+        {
+            Name = "E", Owner = "dbo", ForeignKeys = [], Features = TableFeatures.GraphEdge,
+            Columns = [Graph("graph_id_1", "$edge_id"), fromObject, from, toObject, to, weight],
+            Indexes =
+            [
+                new IndexModel
+                {
+                    Name = "UQ_E", MemberColumns = [fromObject, from, toObject, to], IsUnique = true, IsUniqueConstraint = true,
+                    DescendingColumns = ["to_obj_id_1", "to_id_1"]
+                },
+                new IndexModel { Name = "IX_E", MemberColumns = [toObject, to, weight], IncludedColumns = [fromObject, from] }
+            ]
+        });
+
+        Assert.Contains("CONSTRAINT [UQ_E] UNIQUE NONCLUSTERED ($from_id ASC, $to_id DESC)", sql, StringComparison.Ordinal);
+        Assert.Contains("CREATE NONCLUSTERED INDEX [IX_E] ON [dbo].[E] ($to_id ASC, [W] ASC) INCLUDE ($from_id);", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("obj_id", sql, StringComparison.Ordinal);
+
+        var node = Graph("graph_id_2", "$node_id");
+        var name = Column("Name", "int");
+        var nodeSql = CreateTableScriptBuilder.Build(new TableModel
+        {
+            Name = "N", Owner = "dbo", ForeignKeys = [], Features = TableFeatures.GraphNode, Columns = [node, name],
+            PrimaryKey = new PrimaryKeyModel { Name = "PK_N", MemberColumns = [node] },
+            Indexes = [new IndexModel { Name = "PK_N", MemberColumns = [node], IsPrimaryKey = true, IsUnique = true }]
+        });
+
+        Assert.Contains("CONSTRAINT [PK_N] PRIMARY KEY NONCLUSTERED ($node_id ASC)\n) AS NODE;", nodeSql, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Leaves_out_what_uses_a_column_the_script_leaves_out()
+    {
+        var id = Column("Id", "int");
+        var a = Column("A", "int");
+        var hiddenKeyPart = new ColumnModel
+        {
+            Name = "B", Ordinal = 2, NativeType = "int", DataType = SqlDataType.Int, IsComputed = true, IsPersisted = true, TableName = "T"
+        };
+        var hiddenIndexed = new ColumnModel
+        {
+            Name = "C", Ordinal = 3, NativeType = "int", DataType = SqlDataType.Int, IsComputed = true, AllowDbNull = true, TableName = "T"
+        };
+        var ledger = new ColumnModel
+        {
+            Name = "ledger_start_transaction_id", Ordinal = 4, NativeType = "bigint", DataType = SqlDataType.BigInt,
+            GeneratedAlways = GeneratedAlwaysKind.TransactionIdStart, TableName = "T"
+        };
+        var parent = Column("ParentB", "int", nullable: true);
+
+        var sql = CreateTableScriptBuilder.Build(new TableModel
+        {
+            Name = "Calc", Owner = "dbo", Features = TableFeatures.Ledger,
+            Columns = [id, a, hiddenKeyPart, hiddenIndexed, ledger, parent],
+            PrimaryKey = new PrimaryKeyModel { Name = "PK_Calc", MemberColumns = [id, hiddenKeyPart] },
+            Indexes =
+            [
+                new IndexModel { Name = "PK_Calc", MemberColumns = [id, hiddenKeyPart], IsPrimaryKey = true, IsUnique = true, IsClustered = true },
+                new IndexModel { Name = "UQ_Calc_A", MemberColumns = [a], IsUnique = true, IsUniqueConstraint = true },
+                new IndexModel { Name = "IX_Calc_C", MemberColumns = [hiddenIndexed], IncludedColumns = [a] },
+                new IndexModel { Name = "IX_Calc_A", MemberColumns = [a], IncludedColumns = [hiddenIndexed] },
+                new IndexModel { Name = "IX_Calc_Ledger", MemberColumns = [ledger], IsDisabled = true },
+                new IndexModel { Name = "IX_Calc_Id", MemberColumns = [id] }
+            ],
+            ForeignKeys =
+            [
+                new ForeignKeyModel
+                {
+                    Name = "FK_Calc_Self", ForeignKeyTableName = "Calc", ForeignKeyMemberColumns = [parent, parent],
+                    PrimaryKeyTableName = "Calc", PrimaryKeyTableOwner = "dbo", PrimaryKeyMemberColumns = [id, hiddenKeyPart]
+                },
+                new ForeignKeyModel
+                {
+                    Name = "FK_Calc_B", ForeignKeyTableName = "Calc", ForeignKeyMemberColumns = [hiddenKeyPart],
+                    PrimaryKeyTableName = "Other", PrimaryKeyTableOwner = "dbo", PrimaryKeyMemberColumns = [Column("B", "int")]
+                },
+                new ForeignKeyModel
+                {
+                    Name = "FK_Calc_A", ForeignKeyTableName = "Calc", ForeignKeyMemberColumns = [a],
+                    PrimaryKeyTableName = "Other", PrimaryKeyTableOwner = "dbo", PrimaryKeyMemberColumns = [Column("A", "int")]
+                }
+            ]
+        });
+
+        Assert.Contains("-- These use a column this script leaves out, so they are not scripted either:\n", sql, StringComparison.Ordinal);
+
+        foreach (var item in new[] { "primary key [PK_Calc]", "index [IX_Calc_C]", "index [IX_Calc_A]", "index [IX_Calc_Ledger]", "foreign key [FK_Calc_Self]", "foreign key [FK_Calc_B]" })
+        {
+            Assert.Contains("--   " + item + "\n", sql, StringComparison.Ordinal);
+        }
+
+        var body = sql[sql.IndexOf("SET ANSI_NULLS", StringComparison.Ordinal)..];
+        Assert.DoesNotContain("PRIMARY KEY", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("[B]", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("[C]", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("ledger", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("DISABLE", body, StringComparison.Ordinal);
+        Assert.Contains("CONSTRAINT [UQ_Calc_A] UNIQUE NONCLUSTERED ([A] ASC)", body, StringComparison.Ordinal);
+        Assert.Contains("CREATE NONCLUSTERED INDEX [IX_Calc_Id]", body, StringComparison.Ordinal);
+        Assert.Contains("ADD CONSTRAINT [FK_Calc_A]", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Disables_only_indexes_the_script_creates_including_keys()
+    {
+        var id = Column("Id", "int");
+        var code = Column("Code", "int");
+        var document = Column("Doc", "xml", nullable: true);
+        var sql = CreateTableScriptBuilder.Build(new TableModel
+        {
+            Name = "Dis", Owner = "dbo", Columns = [id, code, document],
+            PrimaryKey = new PrimaryKeyModel { Name = "PK_Dis", MemberColumns = [id] },
+            Indexes =
+            [
+                new IndexModel { Name = "PK_Dis", MemberColumns = [id], IsPrimaryKey = true, IsUnique = true, IsClustered = true, IsDisabled = true },
+                new IndexModel { Name = "UQ_Dis", MemberColumns = [code], IsUnique = true, IsUniqueConstraint = true, IsDisabled = true },
+                new IndexModel { Name = "PXML_Dis", MemberColumns = [document], TypeDescription = "XML", IsDisabled = true },
+                new IndexModel { Name = "SIX_Dis", MemberColumns = [document], TypeDescription = "SPATIAL", IsDisabled = true },
+                new IndexModel { Name = "IX_Dis", MemberColumns = [code], IsDisabled = true }
+            ],
+            ForeignKeys =
+            [
+                new ForeignKeyModel
+                {
+                    Name = "FK_Dis", ForeignKeyTableName = "Dis", ForeignKeyMemberColumns = [code],
+                    PrimaryKeyTableName = "Other", PrimaryKeyTableOwner = "dbo", PrimaryKeyMemberColumns = [Column("Id", "int")]
+                }
+            ]
+        });
+
+        Assert.DoesNotContain("ALTER INDEX [PXML_Dis]", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("ALTER INDEX [SIX_Dis]", sql, StringComparison.Ordinal);
+
+        var foreignKey = sql.IndexOf("ADD CONSTRAINT [FK_Dis]", StringComparison.Ordinal);
+        var index = sql.IndexOf("ALTER INDEX [IX_Dis] ON [dbo].[Dis] DISABLE;", StringComparison.Ordinal);
+        var unique = sql.IndexOf("ALTER INDEX [UQ_Dis] ON [dbo].[Dis] DISABLE;", StringComparison.Ordinal);
+        var key = sql.IndexOf("ALTER INDEX [PK_Dis] ON [dbo].[Dis] DISABLE;", StringComparison.Ordinal);
+
+        Assert.True(foreignKey > 0 && index > foreignKey && unique > foreignKey && key > index && key > unique, sql);
+        Assert.Contains("-- Note: [PK_Dis] is disabled in the database, so the script disables it last.", sql, StringComparison.Ordinal);
+        Assert.Contains("-- Note: [UQ_Dis] is disabled", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("-- Note: [IX_Dis]", sql, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(6, "MONTH", ", HISTORY_RETENTION_PERIOD = 6 MONTHS))")]
+    [InlineData(1, "YEAR", ", HISTORY_RETENTION_PERIOD = 1 YEAR))")]
+    [InlineData(3, "fortnight", "HISTORY_TABLE = [history].[T_History]))")]
+    public void Keeps_the_history_retention_period(int count, string unit, string expected)
+    {
+        var sql = CreateTableScriptBuilder.Build(Single([Column("Id", "int")], t => new TableModel
+        {
+            Name = t.Name, Owner = t.Owner, Columns = t.Columns, PrimaryKey = t.PrimaryKey, ForeignKeys = [],
+            Temporal = TemporalKind.SystemVersioned,
+            TemporalPartner = ("history", "T_History"),
+            HistoryRetention = (count, unit)
+        }));
+
+        Assert.Contains(expected, sql, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Leaves_clustering_to_the_server_when_the_key_index_is_unknown()
     {

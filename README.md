@@ -56,11 +56,13 @@ which changes have reached development and production.
   TABLE` script covers identity seeds, computed columns, collations, user-defined and typed XML
   columns, named defaults, check and unique constraints, clustered or nonclustered keys,
   foreign keys with their cascade rules, indexes with included columns and filters, columnstore
-  indexes, sparse and masked columns, system versioning and graph tables. Permissions,
-  triggers and storage options are not included, and anything else the script cannot reproduce
-  — such as a definition the login may not see — is listed at the top of the script rather than
-  silently left out. A table that gets no procedures says why — for example, it has no primary
-  key.
+  indexes, disabled indexes and constraints, sparse and masked columns, system versioning with
+  its history retention, and graph tables (keys on `$from_id`, `$to_id` and `$node_id`
+  included). Permissions, triggers and storage options are not included, and anything else the
+  script cannot reproduce — such as a definition the login may not see — is listed at the top
+  of the script rather than silently left out, together with any key, index or foreign key
+  left out because it uses such a column. A table that gets no procedures says why — for
+  example, it has no primary key, or a name the generated SQL could not use as written.
 - Each table shows the class name the generator derives for it, and flags tables it treats
   specially — junction tables, and tables skipped for having no primary key.
 - SQL can be run **directly from the schema page**. The page then shows a structural diff of

@@ -23,7 +23,9 @@ public static partial class CreateTableScriptBuilder
         var name = QualifiedName(table.Owner, table.Name);
         var notes = new List<string>();
         var hidden = new List<string>();
+        var dependents = new List<string>();
         var lines = new List<string>();
+        var scripted = new ScriptedColumns(table);
 
         foreach (var column in table.Columns)
         {
@@ -56,21 +58,46 @@ public static partial class CreateTableScriptBuilder
             }
 
             lines.Add(ColumnDefinition(column));
+            scripted.Add(column);
         }
+
+        // Indexes the script creates, so only those are disabled at the end.
+        var created = new List<IndexModel>();
 
         if (table.PrimaryKey is { } primaryKey)
         {
             var keyIndex = table.Indexes.FirstOrDefault(i => i.IsPrimaryKey);
-            lines.Add(
-                $"CONSTRAINT {Quote(primaryKey.Name)} PRIMARY KEY{Clustering(keyIndex)} " +
-                $"({KeyColumns(primaryKey.MemberColumns, keyIndex)}){IndexOptions(keyIndex)}");
+
+            if (scripted.KeyList(primaryKey.MemberColumns, keyIndex) is { } keyColumns)
+            {
+                lines.Add(
+                    $"CONSTRAINT {Quote(primaryKey.Name)} PRIMARY KEY{Clustering(keyIndex)} " +
+                    $"({keyColumns}){IndexOptions(keyIndex)}");
+
+                if (keyIndex is not null)
+                {
+                    created.Add(keyIndex);
+                }
+            }
+            else
+            {
+                dependents.Add($"primary key {Quote(primaryKey.Name)}");
+            }
         }
 
         foreach (var unique in table.Indexes.Where(i => i.IsUniqueConstraint && !i.IsPrimaryKey))
         {
-            lines.Add(
-                $"CONSTRAINT {Quote(unique.Name)} UNIQUE{Clustering(unique)} " +
-                $"({KeyColumns(unique.MemberColumns, unique)}){IndexOptions(unique)}");
+            if (scripted.KeyList(unique.MemberColumns, unique) is { } keyColumns)
+            {
+                lines.Add(
+                    $"CONSTRAINT {Quote(unique.Name)} UNIQUE{Clustering(unique)} " +
+                    $"({keyColumns}){IndexOptions(unique)}");
+                created.Add(unique);
+            }
+            else
+            {
+                dependents.Add($"unique constraint {Quote(unique.Name)}");
+            }
         }
 
         var disabledChecks = new List<CheckConstraintModel>();
@@ -100,6 +127,70 @@ public static partial class CreateTableScriptBuilder
 
         AddTableNotes(table, notes);
 
+        // Indexes before foreign keys: a foreign key may reference a unique index, and the
+        // clustered index first, so the others are not rebuilt when it is created.
+        var indexStatements = new List<string>();
+
+        foreach (var index in table.Indexes
+                     .Where(i => !i.IsPrimaryKey && !i.IsUniqueConstraint)
+                     .OrderByDescending(i => i.IsClustered || i.TypeDescription is "CLUSTERED COLUMNSTORE"))
+        {
+            if (index.Name.StartsWith("GRAPH_UNIQUE_INDEX_", StringComparison.OrdinalIgnoreCase) &&
+                index.MemberColumns.Any(c => c.IsGraphInternal))
+            {
+                // AS NODE / AS EDGE creates this one itself.
+                continue;
+            }
+
+            if (index.TypeDescription is { } type && !IsScriptableIndexType(type))
+            {
+                // XML, spatial, hash and other index types have their own syntax and options;
+                // scripting them as a plain index would produce something wrong.
+                indexStatements.Add(
+                    $"-- Index {SchemaFormat.CommentText(Quote(index.Name))} ({SchemaFormat.CommentText(type.ToLowerInvariant())}) is not scripted here.");
+                continue;
+            }
+
+            if (index.HasFilter && string.IsNullOrWhiteSpace(index.FilterDefinition))
+            {
+                indexStatements.Add(
+                    $"-- Index {SchemaFormat.CommentText(Quote(index.Name))} is filtered, and this login may not see its filter, so it is not scripted.");
+                continue;
+            }
+
+            if (IndexStatement(name, index, scripted) is { } statement)
+            {
+                indexStatements.Add(statement);
+                created.Add(index);
+            }
+            else
+            {
+                dependents.Add($"index {Quote(index.Name)}");
+            }
+        }
+
+        var foreignKeyStatements = new List<string>();
+
+        foreach (var foreignKey in table.ForeignKeys)
+        {
+            if (ForeignKeyStatement(name, table, foreignKey, scripted) is { } statement)
+            {
+                foreignKeyStatements.Add(foreignKey.IsDisabled
+                    ? statement + "\nGO\n" + NoCheck(name, foreignKey.Name)
+                    : statement + "\nGO");
+            }
+            else
+            {
+                dependents.Add($"foreign key {Quote(foreignKey.Name)}");
+            }
+        }
+
+        foreach (var key in created.Where(i => i.IsDisabled && (i.IsPrimaryKey || i.IsUniqueConstraint || i.IsUnique)))
+        {
+            notes.Add($"{Quote(key.Name)} is disabled in the database, so the script disables it last. A foreign key " +
+                      $"can reference it only while it is enabled: ALTER INDEX {Quote(key.Name)} ON {name} REBUILD enables it.");
+        }
+
         var builder = new StringBuilder();
         builder.Append("-- CREATE TABLE for ").Append(SchemaFormat.CommentText(name)).Append('\n');
         builder.Append("-- Scripted from the database catalog. Permissions, triggers, extended properties\n");
@@ -121,18 +212,33 @@ public static partial class CreateTableScriptBuilder
             }
         }
 
-        builder.Append("SET ANSI_NULLS ON\nGO\nSET QUOTED_IDENTIFIER ON\nGO\n\n");
-
-        builder.Append("CREATE TABLE ").Append(name).Append('\n');
-        builder.Append("(\n");
-
-        for (var i = 0; i < lines.Count; i++)
+        if (dependents.Count > 0)
         {
-            builder.Append(Indent).Append(lines[i]);
-            builder.Append(i < lines.Count - 1 ? ",\n" : "\n");
+            builder.Append("-- These use a column this script leaves out, so they are not scripted either:\n");
+
+            foreach (var item in dependents)
+            {
+                builder.Append("--   ").Append(SchemaFormat.CommentText(item)).Append('\n');
+            }
         }
 
-        builder.Append(')');
+        builder.Append("SET ANSI_NULLS ON\nGO\nSET QUOTED_IDENTIFIER ON\nGO\n\n");
+
+        builder.Append("CREATE TABLE ").Append(name);
+
+        // An edge table can have no columns of its own; SQL Server rejects an empty list.
+        if (lines.Count > 0)
+        {
+            builder.Append("\n(\n");
+
+            for (var i = 0; i < lines.Count; i++)
+            {
+                builder.Append(Indent).Append(lines[i]);
+                builder.Append(i < lines.Count - 1 ? ",\n" : "\n");
+            }
+
+            builder.Append(')');
+        }
 
         if (table.Features.HasFlag(TableFeatures.GraphNode))
         {
@@ -146,7 +252,14 @@ public static partial class CreateTableScriptBuilder
         if (table.Temporal == TemporalKind.SystemVersioned && table.TemporalPartner is { } history)
         {
             builder.Append('\n').Append("WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = ")
-                .Append(QualifiedName(history.Owner, history.Name)).Append("))");
+                .Append(QualifiedName(history.Owner, history.Name));
+
+            if (RetentionPeriod(table.HistoryRetention) is { } retention)
+            {
+                builder.Append(", HISTORY_RETENTION_PERIOD = ").Append(retention);
+            }
+
+            builder.Append("))");
         }
 
         builder.Append(";\nGO\n");
@@ -156,51 +269,14 @@ public static partial class CreateTableScriptBuilder
             builder.Append('\n').Append(NoCheck(name, check.Name)).Append('\n');
         }
 
-        // Indexes before foreign keys: a foreign key may reference a unique index, and the
-        // clustered index first, so the others are not rebuilt when it is created.
-        var indexes = table.Indexes
-            .Where(i => !i.IsPrimaryKey && !i.IsUniqueConstraint)
-            .OrderByDescending(i => i.IsClustered || i.TypeDescription is "CLUSTERED COLUMNSTORE")
-            .ToList();
-
-        foreach (var index in indexes)
+        foreach (var statement in indexStatements.Concat(foreignKeyStatements))
         {
-            if (index.MemberColumns.Concat(index.IncludedColumns).Any(c => c.IsGraphInternal))
-            {
-                // AS NODE / AS EDGE creates its own unique index on the graph id; any other
-                // index on graph columns names them by their internal names, which differ.
-                if (!index.Name.StartsWith("GRAPH_UNIQUE_INDEX_", StringComparison.OrdinalIgnoreCase))
-                {
-                    builder.Append('\n')
-                        .Append("-- Index ").Append(SchemaFormat.CommentText(Quote(index.Name)))
-                        .Append(" is on graph columns, so it is not scripted here.\n");
-                }
-
-                continue;
-            }
-
-            if (index.HasFilter && string.IsNullOrWhiteSpace(index.FilterDefinition))
-            {
-                builder.Append('\n')
-                    .Append("-- Index ").Append(SchemaFormat.CommentText(Quote(index.Name)))
-                    .Append(" is filtered, and this login may not see its filter, so it is not scripted.\n");
-                continue;
-            }
-
-            builder.Append('\n').Append(IndexStatement(name, index)).Append('\n');
+            builder.Append('\n').Append(statement).Append('\n');
         }
 
-        foreach (var foreignKey in table.ForeignKeys)
-        {
-            builder.Append('\n').Append(ForeignKeyStatement(name, foreignKey)).Append("\nGO\n");
-
-            if (foreignKey.IsDisabled)
-            {
-                builder.Append(NoCheck(name, foreignKey.Name)).Append('\n');
-            }
-        }
-
-        foreach (var index in indexes.Where(i => i.IsDisabled && IsScripted(i)))
+        // Last, so the foreign keys are created first. Disabling a clustered index disables the
+        // others too, so it goes after them.
+        foreach (var index in created.Where(i => i.IsDisabled).OrderBy(i => i.IsClustered))
         {
             builder.Append('\n').Append("ALTER INDEX ").Append(Quote(index.Name)).Append(" ON ").Append(name)
                 .Append(" DISABLE;\nGO\n");
@@ -209,10 +285,72 @@ public static partial class CreateTableScriptBuilder
         return builder.ToString();
     }
 
-    /// <summary>False for an index the script leaves out: one on graph columns, or one whose filter is hidden.</summary>
-    private static bool IsScripted(IndexModel index) =>
-        !index.MemberColumns.Concat(index.IncludedColumns).Any(c => c.IsGraphInternal) &&
-        !(index.HasFilter && string.IsNullOrWhiteSpace(index.FilterDefinition));
+    private static bool IsScriptableIndexType(string type) =>
+        type is "CLUSTERED" or "NONCLUSTERED" or "CLUSTERED COLUMNSTORE" or "NONCLUSTERED COLUMNSTORE";
+
+    /// <summary>
+    /// <c>6 MONTHS</c> for a finite history retention, or null for none or a unit the script
+    /// does not know.
+    /// </summary>
+    private static string? RetentionPeriod((int Count, string Unit)? retention) =>
+        retention is { Count: > 0 } r && r.Unit.ToUpperInvariant() is "DAY" or "WEEK" or "MONTH" or "YEAR"
+            ? $"{r.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)} " +
+              $"{r.Unit.ToUpperInvariant()}{(r.Count == 1 ? "" : "S")}"
+            : null;
+
+    /// <summary>
+    /// How the script refers to the table's columns: by name for the columns it declares, and
+    /// by pseudo-column (<c>$from_id</c> and so on) for the internal graph columns AS NODE and
+    /// AS EDGE add back. A column it leaves out has no reference, so anything that uses it is
+    /// left out too.
+    /// </summary>
+    private sealed class ScriptedColumns(TableModel table)
+    {
+        private readonly HashSet<string> _declared = new(StringComparer.Ordinal);
+
+        private bool IsGraphTable => (table.Features & (TableFeatures.GraphNode | TableFeatures.GraphEdge)) != 0;
+
+        public void Add(ColumnModel column) => _declared.Add(column.Name);
+
+        /// <summary>
+        /// The columns as the script names them, with the internal columns behind one
+        /// pseudo-column folded into it, or null if any of them is not in the script.
+        /// </summary>
+        public List<(string Text, ColumnModel Column)>? Resolve(IEnumerable<ColumnModel> columns)
+        {
+            var result = new List<(string Text, ColumnModel Column)>();
+
+            foreach (var column in columns)
+            {
+                if (_declared.Contains(column.Name))
+                {
+                    result.Add((Quote(column.Name), column));
+                }
+                else if (column.IsGraphInternal && column.GraphPseudoColumn is { } pseudo && IsGraphTable)
+                {
+                    if (result.Count == 0 || result[^1].Text != pseudo)
+                    {
+                        result.Add((pseudo, column));
+                    }
+                }
+                else
+                {
+                    return null;
+                }
+            }
+
+            return result;
+        }
+
+        public string? List(IEnumerable<ColumnModel> columns) =>
+            Resolve(columns) is { } resolved ? string.Join(", ", resolved.Select(r => r.Text)) : null;
+
+        public string? KeyList(IEnumerable<ColumnModel> columns, IndexModel? index) =>
+            Resolve(columns) is { } resolved
+                ? string.Join(", ", resolved.Select(r =>
+                    r.Text + (index is not null && index.IsDescending(r.Column) ? " DESC" : " ASC")))
+                : null;
+    }
 
     private static void AddTableNotes(TableModel table, List<string> notes)
     {
@@ -368,8 +506,23 @@ public static partial class CreateTableScriptBuilder
         };
     }
 
-    private static string ForeignKeyStatement(string tableName, ForeignKeyModel foreignKey)
+    private static string? ForeignKeyStatement(string tableName, TableModel table, ForeignKeyModel foreignKey, ScriptedColumns scripted)
     {
+        var referencesItself =
+            string.Equals(foreignKey.PrimaryKeyTableName, table.Name, StringComparison.Ordinal) &&
+            (foreignKey.PrimaryKeyTableOwner is not { Length: > 0 } referencedOwner ||
+             string.Equals(referencedOwner, table.Owner, StringComparison.Ordinal));
+
+        var columns = scripted.List(foreignKey.ForeignKeyMemberColumns);
+        var referencedColumns = referencesItself
+            ? scripted.List(foreignKey.PrimaryKeyMemberColumns)
+            : ColumnList(foreignKey.PrimaryKeyMemberColumns);
+
+        if (columns is null || referencedColumns is null)
+        {
+            return null;
+        }
+
         var referenced = foreignKey.PrimaryKeyTableOwner is { Length: > 0 } owner
             ? QualifiedName(owner, foreignKey.PrimaryKeyTableName)
             : Quote(foreignKey.PrimaryKeyTableName);
@@ -377,9 +530,9 @@ public static partial class CreateTableScriptBuilder
         var text = new StringBuilder();
         text.Append("ALTER TABLE ").Append(tableName)
             .Append(" ADD CONSTRAINT ").Append(Quote(foreignKey.Name))
-            .Append('\n').Append(Indent).Append("FOREIGN KEY (").Append(ColumnList(foreignKey.ForeignKeyMemberColumns)).Append(')')
+            .Append('\n').Append(Indent).Append("FOREIGN KEY (").Append(columns).Append(')')
             .Append('\n').Append(Indent).Append("REFERENCES ").Append(referenced)
-            .Append(" (").Append(ColumnList(foreignKey.PrimaryKeyMemberColumns)).Append(')');
+            .Append(" (").Append(referencedColumns).Append(')');
 
         if (foreignKey.DeleteAction != ReferentialAction.NoAction)
         {
@@ -399,7 +552,11 @@ public static partial class CreateTableScriptBuilder
         return text.Append(';').ToString();
     }
 
-    private static string IndexStatement(string tableName, IndexModel index)
+    /// <summary>
+    /// The statement that creates a clustered, nonclustered or columnstore index, or null when
+    /// it uses a column the script leaves out.
+    /// </summary>
+    private static string? IndexStatement(string tableName, IndexModel index, ScriptedColumns scripted)
     {
         if (index.TypeDescription is "CLUSTERED COLUMNSTORE")
         {
@@ -410,10 +567,14 @@ public static partial class CreateTableScriptBuilder
         if (index.TypeDescription is "NONCLUSTERED COLUMNSTORE")
         {
             // The catalog lists a columnstore index's columns as included columns, not keys.
-            var columns = index.MemberColumns.Concat(index.IncludedColumns).ToList();
+            if (scripted.List(index.MemberColumns.Concat(index.IncludedColumns)) is not { } columns)
+            {
+                return null;
+            }
+
             var statement = new StringBuilder("CREATE NONCLUSTERED COLUMNSTORE INDEX ")
                 .Append(Quote(index.Name)).Append(" ON ").Append(tableName)
-                .Append(" (").Append(ColumnList(columns)).Append(')');
+                .Append(" (").Append(columns).Append(')');
 
             if (!string.IsNullOrWhiteSpace(index.FilterDefinition))
             {
@@ -423,11 +584,12 @@ public static partial class CreateTableScriptBuilder
             return statement.Append(";\nGO").ToString();
         }
 
-        // XML, spatial, hash and other index types have their own syntax and options;
-        // scripting them as a plain index would produce something wrong.
-        if (index.TypeDescription is { } type && type is not ("CLUSTERED" or "NONCLUSTERED"))
+        var keyColumns = scripted.KeyList(index.MemberColumns, index);
+        var included = index.IncludedColumns.Count > 0 ? scripted.List(index.IncludedColumns) : string.Empty;
+
+        if (keyColumns is null || included is null)
         {
-            return $"-- Index {SchemaFormat.CommentText(Quote(index.Name))} ({type.ToLowerInvariant()}) is not scripted here.";
+            return null;
         }
 
         var text = new StringBuilder("CREATE ");
@@ -440,11 +602,11 @@ public static partial class CreateTableScriptBuilder
         text.Append(index.IsClustered ? "CLUSTERED" : "NONCLUSTERED")
             .Append(" INDEX ").Append(Quote(index.Name))
             .Append(" ON ").Append(tableName)
-            .Append(" (").Append(KeyColumns(index.MemberColumns, index)).Append(')');
+            .Append(" (").Append(keyColumns).Append(')');
 
-        if (index.IncludedColumns.Count > 0)
+        if (included.Length > 0)
         {
-            text.Append(" INCLUDE (").Append(ColumnList(index.IncludedColumns)).Append(')');
+            text.Append(" INCLUDE (").Append(included).Append(')');
         }
 
         if (!string.IsNullOrWhiteSpace(index.FilterDefinition))
@@ -472,10 +634,6 @@ public static partial class CreateTableScriptBuilder
         { IsClustered: true } => " CLUSTERED",
         _ => " NONCLUSTERED"
     };
-
-    private static string KeyColumns(IEnumerable<ColumnModel> columns, IndexModel? index) =>
-        string.Join(", ", columns.Select(c =>
-            Quote(c.Name) + (index is not null && index.IsDescending(c) ? " DESC" : " ASC")));
 
     private static string ColumnList(IEnumerable<ColumnModel> columns) =>
         string.Join(", ", columns.Select(c => Quote(c.Name)));

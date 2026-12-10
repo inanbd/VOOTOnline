@@ -90,18 +90,19 @@ public sealed class SqlServerSchemaReader : ISchemaReader
         bool IdentityNotForReplication, string? ComputedDefinition, bool IsPersisted, string? Collation,
         string? UserTypeSchema, string? XmlCollectionSchema, string? XmlCollectionName, bool IsXmlDocument,
         bool IsSparse, bool IsColumnSet, bool IsRowGuidColumn, bool IsFileStream, string? MaskingFunction,
-        int GeneratedAlways, bool IsHidden, bool IsEncrypted, bool IsGraphInternal);
+        int GeneratedAlways, bool IsHidden, bool IsEncrypted, bool IsGraphInternal, string? GraphPseudoColumn);
 
     /// <summary>
     /// Which newer catalog columns this server has, so one reader works from SQL Server 2012
     /// up: system versioning, masking and Always Encrypted (2016), graph tables (2017),
-    /// ledger tables (2022) and memory-optimized tables (2014).
+    /// ledger tables (2022), memory-optimized tables (2014) and history retention (2017).
     /// </summary>
-    private sealed record CatalogFeatures(bool Temporal, bool Graph, bool Ledger, bool MemoryOptimized);
+    private sealed record CatalogFeatures(bool Temporal, bool Graph, bool Ledger, bool MemoryOptimized, bool HistoryRetention);
 
     private sealed record TableOptionsRow(
         string SchemaName, string TableName, int TemporalType, string? PartnerSchema, string? PartnerTable,
-        string? PeriodStart, string? PeriodEnd, bool IsMemoryOptimized, bool IsNode, bool IsEdge, bool IsLedger);
+        string? PeriodStart, string? PeriodEnd, bool IsMemoryOptimized, bool IsNode, bool IsEdge, bool IsLedger,
+        int? HistoryRetentionPeriod, string? HistoryRetentionUnit);
 
     private sealed record KeyRow(string SchemaName, string TableName, string ConstraintName, string ColumnName, int Ordinal);
 
@@ -130,7 +131,8 @@ public sealed class SqlServerSchemaReader : ISchemaReader
                 CAST(CASE WHEN COL_LENGTH('sys.columns', 'generated_always_type') IS NULL THEN 0 ELSE 1 END AS bit) AS Temporal,
                 CAST(CASE WHEN COL_LENGTH('sys.columns', 'graph_type') IS NULL THEN 0 ELSE 1 END AS bit)            AS Graph,
                 CAST(CASE WHEN COL_LENGTH('sys.tables', 'ledger_type') IS NULL THEN 0 ELSE 1 END AS bit)            AS Ledger,
-                CAST(CASE WHEN COL_LENGTH('sys.tables', 'is_memory_optimized') IS NULL THEN 0 ELSE 1 END AS bit)    AS MemoryOptimized;
+                CAST(CASE WHEN COL_LENGTH('sys.tables', 'is_memory_optimized') IS NULL THEN 0 ELSE 1 END AS bit)    AS MemoryOptimized,
+                CAST(CASE WHEN COL_LENGTH('sys.tables', 'history_retention_period') IS NULL THEN 0 ELSE 1 END AS bit) AS HistoryRetention;
             """;
 
         return await connection.QuerySingleAsync<CatalogFeatures>(new CommandDefinition(sql, cancellationToken: ct));
@@ -152,6 +154,17 @@ public sealed class SqlServerSchemaReader : ISchemaReader
         var isGraphInternal = features.Graph
             ? "CAST(CASE WHEN c.graph_type IS NULL THEN 0 ELSE 1 END AS bit)"
             : "CAST(0 AS bit)";
+
+        // graph_type: 1-2 the node or edge id, 3-5 the edge's from node, 6-8 its to node.
+        var graphPseudoColumn = features.Graph
+            ? """
+              CASE
+                  WHEN c.graph_type IN (1, 2) THEN CASE WHEN t.is_edge = 1 THEN N'$edge_id' ELSE N'$node_id' END
+                  WHEN c.graph_type IN (3, 4, 5) THEN N'$from_id'
+                  WHEN c.graph_type IN (6, 7, 8) THEN N'$to_id'
+              END
+              """
+            : "CAST(NULL AS nvarchar(10))";
 
         // max_length is in bytes; nchar/nvarchar report double their character length, and -1 means MAX.
         // Identity seeds are read as text: a numeric(38, 0) identity can start beyond decimal's range.
@@ -197,7 +210,8 @@ public sealed class SqlServerSchemaReader : ISchemaReader
                 {generatedAlways} AS GeneratedAlways,
                 {isHidden} AS IsHidden,
                 {isEncrypted} AS IsEncrypted,
-                {isGraphInternal} AS IsGraphInternal
+                {isGraphInternal} AS IsGraphInternal,
+                {graphPseudoColumn} AS GraphPseudoColumn
             FROM sys.columns c
             INNER JOIN sys.tables t      ON t.object_id = c.object_id
             INNER JOIN sys.schemas s     ON s.schema_id = t.schema_id
@@ -243,6 +257,14 @@ public sealed class SqlServerSchemaReader : ISchemaReader
         var isEdge = features.Graph ? "t.is_edge" : "CAST(0 AS bit)";
         var isLedger = features.Ledger ? "CAST(CASE WHEN t.ledger_type = 0 THEN 0 ELSE 1 END AS bit)" : "CAST(0 AS bit)";
 
+        // -1 (INFINITE) keeps history forever, which is the default and needs no option.
+        var retentionPeriod = features.HistoryRetention
+            ? "CASE WHEN t.history_retention_period > 0 THEN t.history_retention_period END"
+            : "CAST(NULL AS int)";
+        var retentionUnit = features.HistoryRetention
+            ? "CASE WHEN t.history_retention_period > 0 THEN t.history_retention_period_unit_desc END"
+            : "CAST(NULL AS nvarchar(60))";
+
         var sql = $"""
             SELECT *
             FROM (
@@ -257,7 +279,9 @@ public sealed class SqlServerSchemaReader : ISchemaReader
                     {memoryOptimized}     AS IsMemoryOptimized,
                     {isNode}              AS IsNode,
                     {isEdge}              AS IsEdge,
-                    {isLedger}            AS IsLedger
+                    {isLedger}            AS IsLedger,
+                    {retentionPeriod}     AS HistoryRetentionPeriod,
+                    {retentionUnit}       AS HistoryRetentionUnit
                 FROM sys.tables t
                 INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
                 {temporalJoins}
@@ -446,6 +470,7 @@ public sealed class SqlServerSchemaReader : ISchemaReader
                     IsHidden = c.IsHidden,
                     IsEncrypted = c.IsEncrypted,
                     IsGraphInternal = c.IsGraphInternal,
+                    GraphPseudoColumn = c.GraphPseudoColumn,
                     TableName = c.TableName
                 })];
         }
@@ -563,6 +588,9 @@ public sealed class SqlServerSchemaReader : ISchemaReader
                     ? (partnerSchema, partnerTable)
                     : null,
                 SystemTimePeriod = options is { PeriodStart: { } start, PeriodEnd: { } end } ? (start, end) : null,
+                HistoryRetention = options is { HistoryRetentionPeriod: { } count, HistoryRetentionUnit: { } unit }
+                    ? (count, unit)
+                    : null,
                 Features = options is null ? TableFeatures.None : Features(options)
             });
         }

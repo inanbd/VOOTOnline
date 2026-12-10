@@ -59,10 +59,12 @@ public static partial class TableProcedures
 
     /// <summary>
     /// Why the generated procedures would not run as written for this table, or null. The
-    /// emitter writes names into brackets, string literals and parameter names without escaping
-    /// them, so a schema, table or column name holding <c>]</c>, a quote or a line break — or a
-    /// column name that cannot follow <c>@</c> — would produce broken SQL, or SQL that does
-    /// something else. Such tables are left out here rather than put into a deployment script.
+    /// emitter writes names into brackets, string literals, a <c>/* */</c> comment header and
+    /// parameter names without escaping them. So a schema, table or column name holding
+    /// <c>]</c>, a quote, a line break or a comment delimiter, or a name the emitter turns into
+    /// an <c>@parameter</c> that SQL Server would not accept, would give broken SQL, or SQL
+    /// that does something else. Such tables are left out here rather than put into a
+    /// deployment script.
     /// </summary>
     public static string? NamesItCannotQuote(TableModel table)
     {
@@ -80,18 +82,41 @@ public static partial class TableProcedures
             names.Add($"table {table.Name}");
         }
 
+        var parameters = ParameterColumns(table);
+
         names.AddRange(table.Columns
-            .Where(c => !ParameterName().IsMatch(c.Name))
+            .Where(c => !IsQuotable(c.Name) || (parameters.Contains(c.Name) && !SqlVariableCharacters.IsValidName(c.Name)))
             .Select(c => $"column {c.Name}"));
 
         return names.Count == 0
             ? null
-            : $"the generated SQL cannot use the name(s) {string.Join(", ", names)} as written; " +
-              "names need to be letters, digits, _, @, # or $";
+            : $"the generated SQL cannot use the name(s) {string.Join(", ", names)} as written. No name may hold ], " +
+              "a quote, a line break, /* or */, and a column that becomes a parameter needs a name of letters, " +
+              "digits, _, @, # or $";
     }
 
+    /// <summary>
+    /// The columns that can become <c>@parameters</c>: the key, the foreign key columns and every
+    /// column a procedure can write. Computed and rowversion columns outside the key are only
+    /// ever read, by their bracketed name. This is wider than what the emitter uses for a given
+    /// project's settings, so it never lets a parameter through unchecked.
+    /// </summary>
+    private static HashSet<string> ParameterColumns(TableModel table) => new(
+        (table.PrimaryKey?.MemberColumns ?? [])
+            .Concat(table.ForeignKeyColumns)
+            .Concat(table.Columns.Where(c => !c.IsComputed && !c.IsRowVersion))
+            .Select(c => c.Name),
+        StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// True when the name can go inside brackets, an <c>N'...'</c> literal and a block comment
+    /// unchanged. Block comments nest in T-SQL, so <c>/*</c> or <c>*/</c> in a name would end the
+    /// emitter's comment header early, or never.
+    /// </summary>
     private static bool IsQuotable(string name) =>
-        !name.Any(c => c is ']' or '\'' or '\u2028' or '\u2029' || char.IsControl(c));
+        !name.Any(c => c is ']' or '\'' or '\u2028' or '\u2029' || char.IsControl(c)) &&
+        !name.Contains("/*", StringComparison.Ordinal) &&
+        !name.Contains("*/", StringComparison.Ordinal);
 
     /// <param name="database">The whole schema, as the generator sees it.</param>
     /// <param name="table">The table to generate procedures for.</param>
@@ -130,8 +155,4 @@ public static partial class TableProcedures
 
     [GeneratedRegex(@"^CREATE PROCEDURE (?<name>.+?)\s*$", RegexOptions.Multiline | RegexOptions.CultureInvariant)]
     private static partial Regex CreateProcedure();
-
-    /// <summary>What may follow <c>@</c> in a T-SQL variable name.</summary>
-    [GeneratedRegex(@"^[\p{L}\p{Mn}\p{Mc}\p{Nd}_@#$]+$", RegexOptions.CultureInvariant)]
-    private static partial Regex ParameterName();
 }

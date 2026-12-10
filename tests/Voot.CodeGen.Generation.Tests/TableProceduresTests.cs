@@ -81,6 +81,12 @@ public class TableProceduresTests
     [InlineData("dbo", "tbl_Place\nDROP TABLE x", "PlaceId", "table tbl_Place")]
     [InlineData("dbo", "tbl_Place", "Place Id", "column Place Id")]
     [InlineData("dbo", "tbl_Place", "Place'Id", "column Place'Id")]
+    [InlineData("dbo", "Inv*/ DROP TABLE dbo.Victim /*", "PlaceId", "table Inv*/ DROP TABLE dbo.Victim /*")]
+    [InlineData("dbo", "c/*d", "PlaceId", "table c/*d")]
+    [InlineData("x*/y", "tbl_Place", "PlaceId", "schema x*/y")]
+    [InlineData("dbo", "tbl_Place", "k\u2C65", "column k\u2C65")]
+    [InlineData("dbo", "tbl_Place", "k\u1C90", "column k\u1C90")]
+    [InlineData("dbo", "tbl_Place", "a\uD801\uDC00", "column a\uD801\uDC00")]
     public void Leaves_out_a_table_whose_names_the_procedures_cannot_quote(
         string owner, string name, string column, string expected)
     {
@@ -114,6 +120,99 @@ public class TableProceduresTests
         };
 
         Assert.Null(TableProcedures.NamesItCannotQuote(table));
+    }
+
+    [Theory]
+    [InlineData("Größe")]
+    [InlineData("Ca\u0301fe")]
+    [InlineData("\u0928\u093E\u092E")]
+    [InlineData("\u0661\u0662")]
+    public void Accepts_letters_marks_and_digits_sql_server_knows(string name)
+    {
+        var id = TestSchema.Column("T", name, 0, "int", SqlDataType.Int, primaryKey: true);
+        var table = new TableModel
+        {
+            Name = "T", Owner = "dbo", Columns = [id],
+            PrimaryKey = new PrimaryKeyModel { Name = "PK_T", MemberColumns = [id] }, ForeignKeys = []
+        };
+
+        Assert.Null(TableProcedures.NamesItCannotQuote(table));
+    }
+
+    [Fact]
+    public void Checks_only_columns_that_become_parameters_against_variable_rules()
+    {
+        // Computed and rowversion columns are only read, by their bracketed name.
+        var id = TestSchema.Column("Person", "Id", 0, "int", SqlDataType.Int, identity: true, primaryKey: true);
+        var first = TestSchema.Column("Person", "FirstName", 1, "nvarchar", SqlDataType.NVarChar, size: 50);
+        var full = new ColumnModel
+        {
+            Name = "Full Name", Ordinal = 2, NativeType = "nvarchar", DataType = SqlDataType.NVarChar, Size = 101,
+            IsComputed = true, ComputedDefinition = "([FirstName])", AllowDbNull = true, TableName = "Person"
+        };
+        var version = new ColumnModel
+        {
+            Name = "Row Version", Ordinal = 3, NativeType = "timestamp", DataType = SqlDataType.Timestamp, Size = 8,
+            IsRowVersion = true, TableName = "Person"
+        };
+        var table = new TableModel
+        {
+            Name = "Person", Owner = "dbo", Columns = [id, first, full, version],
+            PrimaryKey = new PrimaryKeyModel { Name = "PK_Person", MemberColumns = [id] }, ForeignKeys = []
+        };
+
+        Assert.Null(TableProcedures.NamesItCannotQuote(table));
+        Assert.True(TableProcedures.Generate(Schema, table, new GenerationSettings()).HasScript);
+
+        // Still checked for what breaks brackets and literals.
+        var quoted = new ColumnModel
+        {
+            Name = "Full]Name", Ordinal = 2, NativeType = "nvarchar", DataType = SqlDataType.NVarChar, Size = 101,
+            IsComputed = true, ComputedDefinition = "([FirstName])", AllowDbNull = true, TableName = "Person"
+        };
+        var broken = new TableModel
+        {
+            Name = "Person", Owner = "dbo", Columns = [id, first, quoted],
+            PrimaryKey = new PrimaryKeyModel { Name = "PK_Person", MemberColumns = [id] }, ForeignKeys = []
+        };
+
+        Assert.Contains("column Full]Name", TableProcedures.NamesItCannotQuote(broken), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Keeps_comment_delimiters_in_names_out_of_the_procedure_header()
+    {
+        var id = TestSchema.Column("a*/b", "Id", 0, "int", SqlDataType.Int, primaryKey: true);
+        var table = new TableModel
+        {
+            Name = "a*/b", Owner = "x/*y", Columns = [id],
+            PrimaryKey = new PrimaryKeyModel { Name = "PK", MemberColumns = [id] }, ForeignKeys = []
+        };
+        var database = new DatabaseModel { Name = "Db", Tables = [table] };
+
+        var file = new CodeGenerator().Generate(database, new GenerationSettings())
+            .Files.Single(f => f.Emitter == "StoredProcedures");
+
+        var headers = file.Content.Split('\n').Where(l => l.StartsWith("/******", StringComparison.Ordinal)).ToList();
+        Assert.NotEmpty(headers);
+        Assert.All(headers, h =>
+        {
+            Assert.Contains("[x/ *y].[", h, StringComparison.Ordinal);
+            Assert.Equal(1, CountOf(h, "/*"));
+            Assert.Equal(1, CountOf(h, "*/"));
+        });
+    }
+
+    private static int CountOf(string text, string value)
+    {
+        var count = 0;
+
+        for (var i = text.IndexOf(value, StringComparison.Ordinal); i >= 0; i = text.IndexOf(value, i + 1, StringComparison.Ordinal))
+        {
+            count++;
+        }
+
+        return count;
     }
 
     [Fact]
