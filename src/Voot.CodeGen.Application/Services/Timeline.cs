@@ -55,6 +55,13 @@ public static class TimelineFilter
     /// <summary>How many entries the timeline shows at most.</summary>
     public const int DefaultTake = 40;
 
+    /// <summary>
+    /// Every kind, chosen on purpose. The address leaves the filter out when nothing has been
+    /// chosen, so the browser's remembered choice can apply; this keeps a deliberate "show
+    /// everything" from being mistaken for that.
+    /// </summary>
+    public const string EveryKind = "all";
+
     private static readonly (TimelineKinds Kind, string Token)[] Tokens =
     [
         (TimelineKinds.Changes, "changes"),
@@ -76,8 +83,8 @@ public static class TimelineFilter
     }
 
     /// <summary>
-    /// Reads the kinds from the address, e.g. <c>changes,failed</c>. Missing or unreadable
-    /// means every kind; <c>none</c> means none.
+    /// Reads the kinds from the address, e.g. <c>changes,failed</c>. Missing, unreadable or
+    /// <c>all</c> means every kind; <c>none</c> means none.
     /// </summary>
     public static TimelineKinds Parse(string? value)
     {
@@ -121,6 +128,14 @@ public static class TimelineFilter
             ? "none"
             : string.Join(",", Tokens.Where(t => kinds.HasFlag(t.Kind)).Select(t => t.Token));
     }
+
+    /// <summary>
+    /// The filter to carry forward in the address: null when the address named none, so the
+    /// remembered choice can still apply, otherwise the choice it named, well formed. Every
+    /// kind named explicitly stays <c>all</c>, so it is not taken for no choice at all.
+    /// </summary>
+    public static string? Carry(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : Format(Parse(value)) ?? EveryKind;
 
     /// <summary>The token a kind is written as in the address and in the page's markup.</summary>
     public static string Token(TimelineKinds kind) =>

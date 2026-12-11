@@ -1,6 +1,8 @@
 using Voot.CodeGen.Application.Abstractions;
 using Voot.CodeGen.Domain.Common;
 using Voot.CodeGen.Domain.Generation;
+using Voot.CodeGen.Domain.Projects;
+using Voot.CodeGen.Domain.Schema;
 using Voot.CodeGen.Generation;
 
 namespace Voot.CodeGen.Application.Services;
@@ -37,49 +39,91 @@ public sealed class GeneratedFileService(
         var files = await repository.GetArtifactFilesAsync(artifact.Id, cancellationToken);
         var file = files.FirstOrDefault(f => f.Id == fileId) ?? throw new NotFoundException("File");
 
-        if (await ReadFromArchiveAsync(artifact, file, cancellationToken) is { } stored)
+        // Tables of the same name in different schemas give files with one path. Rows were
+        // recorded in the order the files were written, so the file's place among its
+        // namesakes picks the right one out of the archive, and out of a fresh generation.
+        var samePath = files
+            .Where(f => string.Equals(f.RelativePath, file.RelativePath, StringComparison.Ordinal))
+            .OrderBy(f => f.Id)
+            .ToList();
+        var sameSource = samePath
+            .Where(f => IsSameSource(f.Emitter, f.TableName, file))
+            .ToList();
+
+        if (await ReadFromArchiveAsync(artifact, file, samePath.IndexOf(file), cancellationToken) is { } stored)
         {
             return new GeneratedFileView(file, stored.Content, stored.Truncated, GeneratedFileSource.Archive, null);
         }
 
-        // The archive is gone, so generate the file again from the schema as it is now, in the
-        // style the run used.
+        return await RegenerateAsync(run, project, file, sameSource.IndexOf(file), cancellationToken);
+    }
+
+    /// <summary>
+    /// The archive is gone, so the file is generated again from the schema as it is now, in the
+    /// style the run used. Only the file's own table is generated, with the whole schema still
+    /// there for context, so one file does not cost a whole run.
+    /// </summary>
+    private async Task<GeneratedFileView> RegenerateAsync(
+        GenerationRun run, Project project, GeneratedFileEntry file, int occurrence,
+        CancellationToken cancellationToken)
+    {
+        DatabaseModel database;
+
         try
         {
-            var database = await schemaReader.ReadAsync(
+            database = await schemaReader.ReadAsync(
                 protector.Unprotect(project.ProtectedConnectionString), cancellationToken);
-
-            var settings = project.Settings.Clone();
-            settings.OutputStyle = run.OutputStyle;
-
-            var match = generator.Generate(database, settings).Files
-                .FirstOrDefault(f => string.Equals(f.RelativePath, file.RelativePath, StringComparison.Ordinal));
-
-            if (match is null)
-            {
-                return Unavailable(file,
-                    "The archive has been removed, and the current schema no longer produces this file.");
-            }
-
-            var truncated = match.Content.Length > MaxChars;
-            return new GeneratedFileView(
-                file,
-                truncated ? match.Content[..MaxChars] : match.Content,
-                truncated,
-                GeneratedFileSource.Regenerated,
-                "The archive has been removed, so this was generated just now from the current schema. "
-                + "If the schema or the project's settings changed since the run, it can differ from what the run produced.");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException and not DomainException)
+        catch (DomainException ex)
+        {
+            return Unavailable(file, $"The archive has been removed, and the file could not be generated again: {ex.Message}");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return Unavailable(file,
                 "The archive has been removed, and the file could not be generated again because the project's database could not be read.");
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var settings = project.Settings.Clone();
+        settings.OutputStyle = run.OutputStyle;
+
+        // A run-level file, such as the README, speaks for every table, so it needs them all.
+        var selection = file.TableName is null
+            ? null
+            : new TableSelection(database.Tables
+                .Where(t => string.Equals(t.Name, file.TableName, StringComparison.OrdinalIgnoreCase))
+                .Select(TableSelection.KeyOf));
+
+        var match = generator.Generate(database, settings, selection).Files
+            .Where(f => string.Equals(f.RelativePath, file.RelativePath, StringComparison.Ordinal)
+                        && IsSameSource(f.Emitter, f.TableName, file))
+            .ElementAtOrDefault(occurrence);
+
+        if (match is null)
+        {
+            return Unavailable(file,
+                "The archive has been removed, and the current schema no longer produces this file.");
+        }
+
+        var truncated = match.Content.Length > MaxChars;
+        return new GeneratedFileView(
+            file,
+            truncated ? match.Content[..MaxChars] : match.Content,
+            truncated,
+            GeneratedFileSource.Regenerated,
+            "The archive has been removed, so this was generated just now from the current schema. "
+            + "If the schema or the project's settings changed since the run, it can differ from what the run produced.");
     }
+
+    private static bool IsSameSource(string emitter, string? tableName, GeneratedFileEntry file) =>
+        string.Equals(emitter, file.Emitter, StringComparison.Ordinal)
+        && string.Equals(tableName, file.TableName, StringComparison.Ordinal);
 
     /// <summary>The file's text from the stored archive, or null when the archive is not there.</summary>
     private async Task<ArchiveText?> ReadFromArchiveAsync(
-        GeneratedArtifact artifact, GeneratedFileEntry file, CancellationToken cancellationToken)
+        GeneratedArtifact artifact, GeneratedFileEntry file, int occurrence, CancellationToken cancellationToken)
     {
         if (!artifact.IsAvailable)
         {
@@ -95,7 +139,7 @@ public sealed class GeneratedFileService(
             return null;
         }
 
-        return await archiveReader.ReadTextAsync(stream, file.RelativePath, MaxChars, cancellationToken);
+        return await archiveReader.ReadTextAsync(stream, file.RelativePath, occurrence, MaxChars, cancellationToken);
     }
 
     private static GeneratedFileView Unavailable(GeneratedFileEntry file, string note) =>

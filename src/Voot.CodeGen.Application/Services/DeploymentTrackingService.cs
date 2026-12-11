@@ -61,7 +61,8 @@ public sealed class DeploymentTrackingService(
     }
 
     /// <summary>
-    /// Marks every change still outstanding for the environment. Returns how many were marked.
+    /// Marks every change still outstanding for the environment. Returns how many were marked:
+    /// a change another request marked in the meantime is not counted, or logged, twice.
     /// </summary>
     public async Task<int> MarkAllPendingAsync(
         Guid projectId, DeploymentEnvironment environment, CancellationToken cancellationToken = default)
@@ -72,17 +73,21 @@ public sealed class DeploymentTrackingService(
 
         var pending = await repository.GetPendingChangesAsync(projectId, environment, userId, cancellationToken);
         var now = clock.UtcNow;
+        var marked = 0;
 
         foreach (var change in pending)
         {
             // Marked one at a time so each move gets its own log entry, as a single bulk update
             // would lose the per-change history.
-            await repository.SetDeploymentAsync(
-                change.Id, environment, deployed: true,
-                userId, currentUser.UserName, now, cancellationToken);
+            if (await repository.SetDeploymentAsync(
+                    change.Id, environment, deployed: true,
+                    userId, currentUser.UserName, now, cancellationToken))
+            {
+                marked++;
+            }
         }
 
-        return pending.Count;
+        return marked;
     }
 
     /// <summary>The combined script for everything still outstanding in an environment.</summary>

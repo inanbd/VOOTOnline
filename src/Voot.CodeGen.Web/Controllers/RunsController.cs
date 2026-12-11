@@ -117,9 +117,14 @@ public sealed class RunsController(
         Response.Headers.XContentTypeOptions = "nosniff";
         Response.Headers.ContentSecurityPolicy = "default-src 'none'; sandbox";
 
-        var text = view.Note is null && !view.Truncated
-            ? view.Content
-            : $"{view.Content}{(view.Truncated ? "\n\n[Cut short: the file is longer than this viewer shows.]" : "")}";
+        // A file generated again rather than read from the run's archive says so at the top, so
+        // a copy taken from this tab is not mistaken for what the run produced.
+        var text = view.Note is null ? view.Content : $"[Note: {view.Note}]\n\n{view.Content}";
+
+        if (view.Truncated)
+        {
+            text += "\n\n[Cut short: the file is longer than this viewer shows.]";
+        }
 
         return Content(text, "text/plain; charset=utf-8");
     }

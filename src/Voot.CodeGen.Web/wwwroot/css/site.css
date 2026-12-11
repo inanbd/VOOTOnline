@@ -243,7 +243,9 @@ details summary { cursor: pointer; }
 
 /* ---- deployment trackers and timeline ---- */
 
-.tracker-actions { display: inline-flex; align-items: center; gap: .4rem; font-weight: 400; }
+.tracker-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .4rem; font-weight: 400; }
+/* One environment's script and mark-all: kept on one line, and together when the toolbar wraps. */
+.tracker-env { display: inline-flex; align-items: center; gap: .4rem; white-space: nowrap; }
 .tracker-divider { width: 1px; height: 22px; background: var(--line); margin: 0 .2rem; }
 
 .count-badge {

@@ -219,14 +219,22 @@
                     modal.show();
 
                     try {
-                        const response = await fetch(link.dataset.fileUrl, { headers: { 'Accept': 'application/json' } });
+                        // Marked as a script request, so an ended session or lost access answers
+                        // 401 or 403 instead of redirecting to a page.
+                        const response = await fetch(link.dataset.fileUrl, {
+                            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+                        });
                         if (mine !== request) { return; }
 
-                        if (!response.ok) {
+                        const json = (response.headers.get('content-type') || '').includes('application/json');
+
+                        if (!response.ok || response.redirected || !json) {
                             raw.hidden = true;
                             show('', response.status === 404
                                 ? 'This file could not be found.'
-                                : 'The file could not be loaded (' + response.status + ').', true);
+                                : response.ok || response.status === 401 || response.status === 403
+                                    ? 'Your session may have ended, or you may no longer have access to this project. Reload the page to sign in again.'
+                                    : 'The file could not be loaded (' + response.status + ').', true);
                             return;
                         }
 

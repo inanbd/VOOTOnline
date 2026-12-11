@@ -235,7 +235,7 @@
                     <span class="tl-shortcuts">
                         <button type="button" class="btn btn-link btn-sm" data-tl-only="@TimelineFilter.Token(TimelineKinds.Changes)"
                                 hidden="@(Model.TimelineKinds == TimelineKinds.Changes)">Only SQL changes</button>
-                        <button type="button" class="btn btn-link btn-sm" data-tl-only=""
+                        <button type="button" class="btn btn-link btn-sm" data-tl-only="@TimelineFilter.EveryKind"
                                 hidden="@(Model.TimelineKinds == TimelineKinds.All)">Show everything</button>
                     </span>
                 </div>
@@ -253,6 +253,8 @@
                             <span class="tracker-divider"></span>
                         }
 
+                        @* An environment's script and mark-all stay together when the toolbar wraps. *@
+                        <span class="tracker-env">
                         <button type="button" class="btn btn-outline-secondary btn-sm" data-env-script="@key"
                                 title="@(env == DeploymentEnvironment.Local ? LocalNote : null)"
                                 data-sample-for="__@(key)__" data-sample-title="Pending for @(env == DeploymentEnvironment.Local ? "your local database" : name) (@script.Count change(s))"
@@ -276,6 +278,7 @@
                                 Mark all @shortName.ToLowerInvariant()
                             </button>
                         </form>
+                        </span>
                     }
                 </span>
             </div>
@@ -876,8 +879,10 @@
 
                 if (limit) { limit.hidden = shown < take; }
 
-                // Written as TimelineFilter.Format writes it: nothing for every kind, none for none.
-                const value = on.length === allKinds.length ? '' : (on.length === 0 ? 'none' : on.join(','));
+                // Written as TimelineFilter.Carry writes it. Every kind is written out as 'all', so
+                // after a round trip this tab keeps its own choice rather than taking up one
+                // remembered from another tab.
+                const value = on.length === allKinds.length ? '@TimelineFilter.EveryKind' : (on.length === 0 ? 'none' : on.join(','));
                 setAddressParam('tl', value);
                 setFormParam('tl', value);
 
@@ -892,14 +897,15 @@
                     button.hidden = button.dataset.tlOnly === value;
                 });
 
+                // Showing everything is the page's own default, so it is forgotten, not remembered.
                 try {
-                    if (value) { localStorage.setItem(storageKey, value); } else { localStorage.removeItem(storageKey); }
+                    if (value === '@TimelineFilter.EveryKind') { localStorage.removeItem(storageKey); } else { localStorage.setItem(storageKey, value); }
                 } catch { /* storage may be off; the address still carries the choice */ }
             }
 
-            // Switches on exactly the kinds a value names: '' for every kind, 'none' for none.
+            // Switches on exactly the kinds a value names: 'all' for every kind, 'none' for none.
             function choose(value) {
-                const wanted = value === '' ? allKinds : (value === 'none' ? [] : value.split(','));
+                const wanted = value === '@TimelineFilter.EveryKind' ? allKinds : (value === 'none' ? [] : value.split(','));
                 toggles.forEach(t => { t.checked = wanted.includes(t.dataset.tlKind); });
                 apply();
             }

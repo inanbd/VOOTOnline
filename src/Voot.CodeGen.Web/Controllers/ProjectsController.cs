@@ -134,6 +134,7 @@ public sealed class ProjectsController(
             // or a copied link asks for the schema page rather than repeating the POST.
             SchemaUrl = Url.Action(nameof(Schema), SchemaRoute(id, selected, all, activeTab, tl)),
             TimelineKinds = TimelineFilter.Parse(tl),
+            TimelineParameter = TimelineFilter.Carry(tl),
             Timeline = await deployments.GetTimelineAsync(id, TimelineFilter.DefaultTake, cancellationToken),
             Pending = pending,
             TableScripts = [.. structure.Selected.Select(t => new TableScripts(
@@ -210,7 +211,7 @@ public sealed class ProjectsController(
         }
 
         // Round-tripped through the parser so only a well-formed value reaches the address.
-        if (TimelineFilter.Format(TimelineFilter.Parse(tl)) is { } kinds)
+        if (TimelineFilter.Carry(tl) is { } kinds)
         {
             route["tl"] = kinds;
         }

@@ -30,9 +30,11 @@ public interface IGenerationRepository
     /// <summary>
     /// Records a change moving into, or out of, an environment: updates the change's state and
     /// appends to the deployment log in one transaction. For local, the state is
-    /// <paramref name="userId"/>'s own.
+    /// <paramref name="userId"/>'s own. When the change is already where it was asked to go,
+    /// for instance because a second request got there first, nothing is written and the
+    /// answer is false, so the log never records a move that did not happen.
     /// </summary>
-    Task SetDeploymentAsync(
+    Task<bool> SetDeploymentAsync(
         Guid changeRequestId,
         DeploymentEnvironment environment,
         bool deployed,

@@ -110,4 +110,21 @@ public class TimelineFilterTests
         Assert.Equal("failed", TimelineFilter.Token(TimelineKinds.Failed));
         Assert.Throws<ArgumentOutOfRangeException>(() => TimelineFilter.Token(TimelineKinds.All));
     }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("", null)]
+    [InlineData("  ", null)]
+    [InlineData("all", "all")]
+    [InlineData("ALL", "all")]
+    [InlineData("changes,failed,moves", "all")]
+    [InlineData("moves,changes", "changes,moves")]
+    [InlineData("none", "none")]
+    [InlineData("nonsense", "all")]
+    public void Carries_a_named_choice_forward_and_leaves_no_choice_out(string? value, string? expected) =>
+        Assert.Equal(expected, TimelineFilter.Carry(value));
+
+    [Fact]
+    public void Reads_all_as_every_kind() =>
+        Assert.Equal(TimelineKinds.All, TimelineFilter.Parse(TimelineFilter.EveryKind));
 }

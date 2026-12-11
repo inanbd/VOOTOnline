@@ -57,8 +57,11 @@ public sealed record SchemaViewModel
 
     public bool HasSelection => Structure.Selected.Count > 0;
 
-    /// <summary>The timeline kinds as they go in the address, or null for every kind.</summary>
-    public string? TimelineParameter => TimelineFilter.Format(TimelineKinds);
+    /// <summary>
+    /// The timeline filter as it goes in the address and the page's forms, or null when the
+    /// address named none; see <see cref="TimelineFilter.Carry"/>.
+    /// </summary>
+    public string? TimelineParameter { get; init; }
 }
 
 /// <summary>What is shown next to a selected table's structure.</summary>

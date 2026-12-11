@@ -69,7 +69,7 @@ public class ArchiveReaderTests
             new ArchiveEntry("HS/Entities/User.cs", text),
             new ArchiveEntry("README.txt", "read me"));
 
-        var file = await new ZipArchiveReader().ReadTextAsync(zip, "HS/Entities/User.cs", 10_000);
+        var file = await new ZipArchiveReader().ReadTextAsync(zip, "HS/Entities/User.cs", 0, 10_000);
 
         Assert.NotNull(file);
         Assert.Equal(text, file.Content);
@@ -82,7 +82,7 @@ public class ArchiveReaderTests
         // The generator's path is normalised on the way in; reading normalises it the same way.
         await using var zip = await ZipAsync(new ArchiveEntry("HS\\Entities\\User.cs", "x"));
 
-        var file = await new ZipArchiveReader().ReadTextAsync(zip, "HS\\Entities\\User.cs", 100);
+        var file = await new ZipArchiveReader().ReadTextAsync(zip, "HS\\Entities\\User.cs", 0, 100);
 
         Assert.Equal("x", file?.Content);
     }
@@ -92,7 +92,7 @@ public class ArchiveReaderTests
     {
         await using var zip = await ZipAsync(new ArchiveEntry("README.txt", "read me"));
 
-        Assert.Null(await new ZipArchiveReader().ReadTextAsync(zip, "HS/Missing.cs", 100));
+        Assert.Null(await new ZipArchiveReader().ReadTextAsync(zip, "HS/Missing.cs", 0, 100));
     }
 
     [Fact]
@@ -100,7 +100,7 @@ public class ArchiveReaderTests
     {
         await using var zip = await ZipAsync(new ArchiveEntry("big.txt", new string('a', 50)));
 
-        var file = await new ZipArchiveReader().ReadTextAsync(zip, "big.txt", 20);
+        var file = await new ZipArchiveReader().ReadTextAsync(zip, "big.txt", 0, 20);
 
         Assert.NotNull(file);
         Assert.Equal(new string('a', 20), file.Content);
@@ -112,10 +112,37 @@ public class ArchiveReaderTests
     {
         await using var zip = await ZipAsync(new ArchiveEntry("exact.txt", new string('b', 20)));
 
-        var file = await new ZipArchiveReader().ReadTextAsync(zip, "exact.txt", 20);
+        var file = await new ZipArchiveReader().ReadTextAsync(zip, "exact.txt", 0, 20);
 
         Assert.False(file!.Truncated);
         Assert.Equal(20, file.Content.Length);
+    }
+
+    [Fact]
+    public async Task Tells_apart_files_that_share_a_path_by_the_order_they_were_written()
+    {
+        // dbo.Orders and archive.Orders both give Orders_Procedures.sql.
+        await using var zip = await ZipAsync(
+            new ArchiveEntry("HS/StoreProcedures/Orders_Procedures.sql", "-- dbo"),
+            new ArchiveEntry("README.txt", "read me"),
+            new ArchiveEntry("HS/StoreProcedures/Orders_Procedures.sql", "-- archive"));
+
+        var reader = new ZipArchiveReader();
+
+        Assert.Equal("-- dbo", (await reader.ReadTextAsync(zip, "HS/StoreProcedures/Orders_Procedures.sql", 0, 100))?.Content);
+        Assert.Equal("-- archive", (await reader.ReadTextAsync(zip, "HS/StoreProcedures/Orders_Procedures.sql", 1, 100))?.Content);
+        Assert.Null(await reader.ReadTextAsync(zip, "HS/StoreProcedures/Orders_Procedures.sql", 2, 100));
+    }
+
+    [Fact]
+    public async Task An_empty_file_reads_as_empty_text()
+    {
+        await using var zip = await ZipAsync(new ArchiveEntry("empty.txt", ""));
+
+        var file = await new ZipArchiveReader().ReadTextAsync(zip, "empty.txt", 0, 100);
+
+        Assert.Equal("", file?.Content);
+        Assert.False(file!.Truncated);
     }
 
     [Fact]
@@ -124,7 +151,7 @@ public class ArchiveReaderTests
         await using var zip = await ZipAsync(new ArchiveEntry("README.txt", "read me"));
 
         await Assert.ThrowsAsync<InvalidOperationException>(
-            () => new ZipArchiveReader().ReadTextAsync(zip, "../README.txt", 100));
+            () => new ZipArchiveReader().ReadTextAsync(zip, "../README.txt", 0, 100));
     }
 
     [Fact]
@@ -132,7 +159,7 @@ public class ArchiveReaderTests
     {
         var zip = await ZipAsync(new ArchiveEntry("README.txt", "read me"));
 
-        await new ZipArchiveReader().ReadTextAsync(zip, "README.txt", 100);
+        await new ZipArchiveReader().ReadTextAsync(zip, "README.txt", 0, 100);
 
         Assert.True(zip.CanRead);
         await zip.DisposeAsync();

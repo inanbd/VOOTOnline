@@ -111,7 +111,7 @@ public sealed class GenerationRepository(ISqlConnectionFactory connectionFactory
         return [.. rows];
     }
 
-    public async Task SetDeploymentAsync(
+    public async Task<bool> SetDeploymentAsync(
         Guid changeRequestId,
         DeploymentEnvironment environment,
         bool deployed,
@@ -128,42 +128,60 @@ public sealed class GenerationRepository(ISqlConnectionFactory connectionFactory
             // The statement is chosen here rather than interpolated, so the environment value can
             // never reach the statement text; an unknown value is refused, not mapped. Local is the
             // user's own: their row is added or removed, and nobody else's mark is touched.
+            //
+            // Each statement changes the state only when it is not already as asked, and reports
+            // how many rows it changed. Two requests racing to make the same move are serialised
+            // by the row and key-range locks, so the second sees the first's work, changes
+            // nothing, and logs nothing.
             var sql = environment switch
             {
                 DeploymentEnvironment.Local when deployed => """
-                    IF NOT EXISTS (SELECT 1 FROM [dbo].[ChangeLocalDeployments] WITH (UPDLOCK, HOLDLOCK)
-                                   WHERE [ChangeRequestId] = @changeRequestId AND [UserId] = @userId)
-                        INSERT INTO [dbo].[ChangeLocalDeployments] ([ChangeRequestId], [UserId], [UserName], [DeployedUtc])
-                        VALUES (@changeRequestId, @userId, @userName, @utc);
+                    INSERT INTO [dbo].[ChangeLocalDeployments] ([ChangeRequestId], [UserId], [UserName], [DeployedUtc])
+                    SELECT @changeRequestId, @userId, @userName, @utc
+                    WHERE NOT EXISTS (SELECT 1 FROM [dbo].[ChangeLocalDeployments] WITH (UPDLOCK, HOLDLOCK)
+                                      WHERE [ChangeRequestId] = @changeRequestId AND [UserId] = @userId);
+                    SELECT @@ROWCOUNT;
                     """,
                 DeploymentEnvironment.Local => """
                     DELETE FROM [dbo].[ChangeLocalDeployments]
                     WHERE [ChangeRequestId] = @changeRequestId AND [UserId] = @userId;
+                    SELECT @@ROWCOUNT;
                     """,
                 DeploymentEnvironment.Development => """
                     UPDATE [dbo].[ChangeRequests]
                     SET [DeployedToDevUtc] = @utc, [DeployedToDevByUserName] = @userName
-                    WHERE [Id] = @changeRequestId;
+                    WHERE [Id] = @changeRequestId
+                      AND ((@deployed = 1 AND [DeployedToDevUtc] IS NULL) OR (@deployed = 0 AND [DeployedToDevUtc] IS NOT NULL));
+                    SELECT @@ROWCOUNT;
                     """,
                 DeploymentEnvironment.Production => """
                     UPDATE [dbo].[ChangeRequests]
                     SET [DeployedToProductionUtc] = @utc, [DeployedToProductionByUserName] = @userName
-                    WHERE [Id] = @changeRequestId;
+                    WHERE [Id] = @changeRequestId
+                      AND ((@deployed = 1 AND [DeployedToProductionUtc] IS NULL) OR (@deployed = 0 AND [DeployedToProductionUtc] IS NOT NULL));
+                    SELECT @@ROWCOUNT;
                     """,
                 _ => throw new ArgumentOutOfRangeException(nameof(environment), environment, "Not a known deployment environment.")
             };
 
-            await connection.ExecuteAsync(new CommandDefinition(
+            var changed = await connection.ExecuteScalarAsync<int>(new CommandDefinition(
                 sql,
                 new
                 {
                     changeRequestId,
                     userId,
+                    deployed,
                     utc = deployed ? markedUtc : (DateTimeOffset?)null,
                     userName = deployed ? userName : null
                 },
                 transaction,
                 cancellationToken: cancellationToken));
+
+            if (changed == 0)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return false;
+            }
 
             await connection.ExecuteAsync(new CommandDefinition(
                 """
@@ -188,10 +206,11 @@ public sealed class GenerationRepository(ISqlConnectionFactory connectionFactory
                 cancellationToken: cancellationToken));
 
             await transaction.CommitAsync(cancellationToken);
+            return true;
         }
         catch
         {
-            await transaction.RollbackAsync(cancellationToken);
+            await transaction.RollbackAsync(CancellationToken.None);
             throw;
         }
     }
@@ -570,7 +589,7 @@ public sealed class GenerationRepository(ISqlConnectionFactory connectionFactory
         await using var connection = await connectionFactory.OpenAsync(cancellationToken);
 
         var rows = await connection.QueryAsync<GeneratedFileEntry>(new CommandDefinition(
-            "SELECT * FROM [dbo].[GeneratedFiles] WHERE [ArtifactId] = @artifactId ORDER BY [RelativePath];",
+            "SELECT * FROM [dbo].[GeneratedFiles] WHERE [ArtifactId] = @artifactId ORDER BY [RelativePath], [Id];",
             new { artifactId },
             cancellationToken: cancellationToken));
 
