@@ -21,5 +21,14 @@ public sealed class GeneratedFileEntry
     /// <summary>Source table, or null for run-level files.</summary>
     public string? TableName { get; set; }
 
+    /// <summary>
+    /// The source table's schema, or null for run-level files and for files recorded before
+    /// the schema was kept.
+    /// </summary>
+    public string? TableOwner { get; set; }
+
+    /// <summary>The source table as <c>schema.name</c> when the schema is known, else its name.</summary>
+    public string? QualifiedTableName => TableOwner is null ? TableName : $"{TableOwner}.{TableName}";
+
     public int SizeBytes { get; set; }
 }

@@ -243,10 +243,11 @@ details summary { cursor: pointer; }
 
 /* ---- deployment trackers and timeline ---- */
 
-.tracker-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .4rem; font-weight: 400; }
+/* Environments are set apart by a wider gap rather than a rule, which would be left dangling
+   at the end of a line when the toolbar wraps. */
+.tracker-actions { display: inline-flex; flex-wrap: wrap; align-items: center; column-gap: 1.1rem; row-gap: .4rem; font-weight: 400; }
 /* One environment's script and mark-all: kept on one line, and together when the toolbar wraps. */
 .tracker-env { display: inline-flex; align-items: center; gap: .4rem; white-space: nowrap; }
-.tracker-divider { width: 1px; height: 22px; background: var(--line); margin: 0 .2rem; }
 
 .count-badge {
     display: inline-block;

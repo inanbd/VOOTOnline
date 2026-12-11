@@ -81,7 +81,15 @@ public sealed class CodeGenerator : ICodeGenerator
 
                 try
                 {
-                    files.AddRange(emitter.Emit(table, context));
+                    foreach (var file in emitter.Emit(table, context))
+                    {
+                        if (file.TableName is not null)
+                        {
+                            file.TableOwner = table.Owner;
+                        }
+
+                        files.Add(file);
+                    }
                 }
                 catch (Exception ex)
                 {

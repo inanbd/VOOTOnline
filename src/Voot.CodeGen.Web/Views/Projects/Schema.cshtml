@@ -248,11 +248,6 @@
                         var name = DeploymentEnvironments.Name(env);
                         var shortName = DeploymentEnvironments.ShortName(env);
 
-                        if (env != Model.Pending[0].Environment)
-                        {
-                            <span class="tracker-divider"></span>
-                        }
-
                         @* An environment's script and mark-all stay together when the toolbar wraps. *@
                         <span class="tracker-env">
                         <button type="button" class="btn btn-outline-secondary btn-sm" data-env-script="@key"
@@ -857,7 +852,9 @@
             const take = list ? parseInt(list.dataset.take, 10) : 0;
             const allKinds = toggles.map(t => t.dataset.tlKind);
 
-            function apply() {
+            // Shows the chosen kinds and writes the choice into the address and the forms. It is
+            // remembered for the next visit only when the user made it.
+            function apply(remember = true) {
                 const on = toggles.filter(t => t.checked).map(t => t.dataset.tlKind);
                 let shown = 0;
 
@@ -897,6 +894,8 @@
                     button.hidden = button.dataset.tlOnly === value;
                 });
 
+                if (!remember) { return; }
+
                 // Showing everything is the page's own default, so it is forgotten, not remembered.
                 try {
                     if (value === '@TimelineFilter.EveryKind') { localStorage.removeItem(storageKey); } else { localStorage.setItem(storageKey, value); }
@@ -910,7 +909,7 @@
                 apply();
             }
 
-            toggles.forEach(t => t.addEventListener('change', apply));
+            toggles.forEach(t => t.addEventListener('change', () => apply()));
 
             document.querySelectorAll('[data-tl-only]').forEach(function (button) {
                 button.addEventListener('click', function () { choose(button.dataset.tlOnly); });
@@ -922,7 +921,10 @@
 
                 const readable = stored !== null &&
                     (stored === 'none' || stored.split(',').every(k => allKinds.includes(k)));
-                if (readable) { choose(stored); }
+
+                // Either way the tab's view is now settled and written into the address and the
+                // forms, so a round trip comes back to it, whatever another tab remembers since.
+                if (readable) { choose(stored); } else { apply(false); }
             }
         })();
 

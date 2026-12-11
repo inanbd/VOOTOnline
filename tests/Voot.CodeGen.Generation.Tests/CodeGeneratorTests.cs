@@ -30,6 +30,15 @@ public class CodeGeneratorTests
     }
 
     [Fact]
+    public void Records_each_per_table_files_schema_and_none_for_run_level_files()
+    {
+        var result = Run();
+
+        Assert.All(result.Files.Where(f => f.TableName is not null), f => Assert.Equal("dbo", f.TableOwner));
+        Assert.Null(result.Files.Single(f => f.RelativePath == "README.txt").TableOwner);
+    }
+
+    [Fact]
     public void Generates_every_expected_file_for_an_ordinary_table()
     {
         var paths = Run().Files.Select(f => f.RelativePath).ToList();

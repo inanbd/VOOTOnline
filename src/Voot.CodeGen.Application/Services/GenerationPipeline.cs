@@ -343,6 +343,7 @@ public sealed class GenerationPipeline(
                 RelativePath = f.RelativePath,
                 Emitter = f.Emitter,
                 TableName = f.TableName,
+                TableOwner = f.TableOwner,
                 SizeBytes = System.Text.Encoding.UTF8.GetByteCount(f.Content)
             })
             .ToList();

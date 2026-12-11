@@ -546,8 +546,8 @@ public sealed class GenerationRepository(ISqlConnectionFactory connectionFactory
                 // Dapper expands the list into one parameterised insert per row, in a single round trip.
                 await connection.ExecuteAsync(new CommandDefinition(
                     """
-                    INSERT INTO [dbo].[GeneratedFiles] ([ArtifactId], [RunId], [RelativePath], [Emitter], [TableName], [SizeBytes])
-                    VALUES (@ArtifactId, @RunId, @RelativePath, @Emitter, @TableName, @SizeBytes);
+                    INSERT INTO [dbo].[GeneratedFiles] ([ArtifactId], [RunId], [RelativePath], [Emitter], [TableName], [TableOwner], [SizeBytes])
+                    VALUES (@ArtifactId, @RunId, @RelativePath, @Emitter, @TableName, @TableOwner, @SizeBytes);
                     """,
                     files,
                     transaction,

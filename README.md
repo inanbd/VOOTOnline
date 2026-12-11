@@ -43,7 +43,9 @@ which changes have reached each developer's local database, development and prod
 - Each file name in a run's list opens the file in a popup, with Copy and "Open in new tab".
   Nothing extra is stored for this: the file is read out of the run's own archive. If retention
   has removed the archive, the file is generated again on the spot from the current schema, in
-  the run's output style, and the popup says it may differ from what the run produced.
+  the run's output style, and the popup says it may differ from what the run produced. Each file
+  records the schema of its table, so tables of one name in different schemas are told apart; for
+  runs made before that was recorded, such a file is not generated again, and the popup says why.
 
 **Database structure**
 

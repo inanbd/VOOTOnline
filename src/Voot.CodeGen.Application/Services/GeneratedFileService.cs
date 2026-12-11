@@ -47,7 +47,7 @@ public sealed class GeneratedFileService(
             .OrderBy(f => f.Id)
             .ToList();
         var sameSource = samePath
-            .Where(f => IsSameSource(f.Emitter, f.TableName, file))
+            .Where(f => IsSameSource(f.Emitter, f.TableName, f.TableOwner, file))
             .ToList();
 
         if (await ReadFromArchiveAsync(artifact, file, samePath.IndexOf(file), cancellationToken) is { } stored)
@@ -55,7 +55,7 @@ public sealed class GeneratedFileService(
             return new GeneratedFileView(file, stored.Content, stored.Truncated, GeneratedFileSource.Archive, null);
         }
 
-        return await RegenerateAsync(run, project, file, sameSource.IndexOf(file), cancellationToken);
+        return await RegenerateAsync(run, project, file, sameSource.IndexOf(file), sameSource.Count, cancellationToken);
     }
 
     /// <summary>
@@ -63,8 +63,10 @@ public sealed class GeneratedFileService(
     /// style the run used. Only the file's own table is generated, with the whole schema still
     /// there for context, so one file does not cost a whole run.
     /// </summary>
+    /// <param name="occurrence">The file's place among the run's files from the same source.</param>
+    /// <param name="sourceCount">How many of the run's files share its path and source.</param>
     private async Task<GeneratedFileView> RegenerateAsync(
-        GenerationRun run, Project project, GeneratedFileEntry file, int occurrence,
+        GenerationRun run, Project project, GeneratedFileEntry file, int occurrence, int sourceCount,
         CancellationToken cancellationToken)
     {
         DatabaseModel database;
@@ -89,19 +91,33 @@ public sealed class GeneratedFileService(
         var settings = project.Settings.Clone();
         settings.OutputStyle = run.OutputStyle;
 
-        // A run-level file, such as the README, speaks for every table, so it needs them all.
-        var selection = file.TableName is null
-            ? null
-            : new TableSelection(database.Tables
-                .Where(t => string.Equals(t.Name, file.TableName, StringComparison.OrdinalIgnoreCase))
-                .Select(TableSelection.KeyOf));
+        // A run-level file, such as the README, speaks for every table, so it needs them all. A
+        // file whose schema was recorded needs only its own table; an older one, every table of
+        // its name, as its schema is not known.
+        var namesakes = file.TableName is null
+            ? []
+            : database.Tables
+                .Where(t => string.Equals(t.Name, file.TableName, StringComparison.OrdinalIgnoreCase)
+                            && (file.TableOwner is null || string.Equals(t.Owner, file.TableOwner, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+        var selection = file.TableName is null ? null : new TableSelection(namesakes.Select(TableSelection.KeyOf));
 
-        var match = generator.Generate(database, settings, selection).Files
+        var matches = generator.Generate(database, settings, selection).Files
             .Where(f => string.Equals(f.RelativePath, file.RelativePath, StringComparison.Ordinal)
-                        && IsSameSource(f.Emitter, f.TableName, file))
-            .ElementAtOrDefault(occurrence);
+                        && IsSameSource(f.Emitter, f.TableName, file.TableOwner is null ? null : f.TableOwner, file))
+            .ToList();
 
-        if (match is null)
+        // Without a recorded schema, a file's place among its namesakes only means something when
+        // the run made a file for each of them. A run that generated only some of the tables of
+        // that name cannot say which one it was, so the file is not guessed at.
+        if (file.TableOwner is null && namesakes.Count > 1 && matches.Count != sourceCount)
+        {
+            return Unavailable(file,
+                "The archive has been removed, and this file cannot be generated again: tables of the same name "
+                + "exist in more than one schema, and this run did not record which one it came from.");
+        }
+
+        if (matches.ElementAtOrDefault(occurrence) is not { } match)
         {
             return Unavailable(file,
                 "The archive has been removed, and the current schema no longer produces this file.");
@@ -117,9 +133,11 @@ public sealed class GeneratedFileService(
             + "If the schema or the project's settings changed since the run, it can differ from what the run produced.");
     }
 
-    private static bool IsSameSource(string emitter, string? tableName, GeneratedFileEntry file) =>
+    /// <summary>True when a file came from the same emitter, table and schema as <paramref name="file"/>.</summary>
+    private static bool IsSameSource(string emitter, string? tableName, string? tableOwner, GeneratedFileEntry file) =>
         string.Equals(emitter, file.Emitter, StringComparison.Ordinal)
-        && string.Equals(tableName, file.TableName, StringComparison.Ordinal);
+        && string.Equals(tableName, file.TableName, StringComparison.Ordinal)
+        && string.Equals(tableOwner, file.TableOwner, StringComparison.Ordinal);
 
     /// <summary>The file's text from the stored archive, or null when the archive is not there.</summary>
     private async Task<ArchiveText?> ReadFromArchiveAsync(
