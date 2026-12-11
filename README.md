@@ -7,7 +7,7 @@ packaged as a downloadable zip.
 
 It is also a place to manage the database itself: teams apply schema changes through it, see
 exactly what each change did to the structure, keep an audit trail of every script, and track
-which changes have reached development and production.
+which changes have reached each developer's local database, development and production.
 
 ## What it does
 
@@ -40,12 +40,18 @@ which changes have reached development and production.
 - A project can also be **regenerated** from its current schema without applying any SQL.
 - Every run is recorded with its status, a timestamped log, any warnings or errors, and the list
   of files it produced. Failures show the SQL Server error number, line and batch.
+- Each file name in a run's list opens the file in a popup, with Copy and "Open in new tab".
+  Nothing extra is stored for this: the file is read out of the run's own archive. If retention
+  has removed the archive, the file is generated again on the spot from the current schema, in
+  the run's output style, and the popup says it may differ from what the run produced.
 
 **Database structure**
 
-- The **schema page** uses the full width of the screen and has two tabs: **Tables** and
-  **Timeline**. The box for running SQL sits above both, and the open tab and timeline filters
-  are kept in the address, so links, reloads and form posts come back to the same view.
+- The **schema page** uses the full width of the screen and has two tabs: **Timeline** and
+  **Tables**. The box for running SQL sits above both, and the open tab and timeline filters
+  are kept in the address, so links, reloads and form posts come back to the same view. The
+  page opens on the Timeline, unless the address picks tables, as "Show all tables" and the
+  table picker do.
 - The **Tables** tab shows the current structure of a project's database: columns, declared
   types, nullability, defaults, primary keys, foreign keys and indexes. Tables can be picked one
   at a time, filtered, or all selected at once, and foreign keys link to the tables they
@@ -72,10 +78,15 @@ which changes have reached development and production.
 - Each table offers a **sample `INSERT`** with placeholder data — for one table or the whole
   selection — in a dialog with a copy button.
 
-**Tracking changes into dev and production**
+**Tracking changes into local, dev and production**
 
-- Every applied change has a **Dev** and a **Production** checkbox recording whether it has
-  reached that environment, along with who marked it and when.
+- Every applied change has a **Local**, a **Dev** and a **Production** checkbox recording
+  whether it has reached that environment, along with who marked it and when.
+- **Local is per user**: it stands for the signed-in user's own database. Each user sees and
+  marks only their own local state, their own outstanding local changes and local script, and
+  only their own local moves on the timeline. Dev and Production are shared by everyone on the
+  project. Changes made before Local existed start out outstanding locally for everyone; "Mark
+  all local" clears them in one click.
 - The page shows how many changes are still outstanding for each environment, and combines them
   into **one replayable script**, oldest first, in a dialog with a copy button.
 - Everything outstanding can be **marked in one click**.
@@ -85,7 +96,9 @@ which changes have reached development and production.
 - Every move — into an environment or back out — is logged.
 - Changes and deployment moves are shown together in the **Timeline** tab, so a change and its
   journey to production read as one story. Three filters can be combined freely: SQL changes
-  (applied or still pending), failed changes, and moves into dev or production.
+  (applied or still pending), failed changes, and moves into local, dev or production. "Only SQL
+  changes" picks the first alone in one click, and the browser remembers the choice for the
+  next visit until "Show everything" is clicked.
 
 ## How it works
 
@@ -142,8 +155,8 @@ are compared — so the diff reflects what the server actually did, including an
 triggered indirectly, rather than a guess from parsing the script.
 
 The same before-and-after comparison records **which tables each change touched**, for changes
-run from the schema page and from the Apply SQL page alike. That list is what the dev and
-production scripts use to pick the stored procedures to append. Changes recorded before this was
+run from the schema page and from the Apply SQL page alike. That list is what the local, dev
+and production scripts use to pick the stored procedures to append. Changes recorded before this was
 tracked have no list; for those, the tables are read from the `CREATE`, `ALTER` and `DROP TABLE`
 statements and `sp_rename` calls in the script itself, and the script says so.
 

@@ -192,11 +192,6 @@
     </div>
 </div>
 
-@{
-    var devPending = Model.DevPending?.Count ?? 0;
-    var prodPending = Model.ProductionPending?.Count ?? 0;
-}
-
 <ul class="nav nav-tabs schema-tabs" id="schema-tabs" role="tablist">
     <li class="nav-item" role="presentation">
         <button class="nav-link @(timelineActive ? "active" : "")" id="tab-timeline-button" type="button" role="tab"
@@ -227,7 +222,7 @@
                     {
                         (TimelineKinds.Changes, "SQL changes"),
                         (TimelineKinds.Failed, "Failed changes"),
-                        (TimelineKinds.Moves, "Moved to dev / production")
+                        (TimelineKinds.Moves, "Moved to local / dev / production")
                     })
                     {
                         var token = TimelineFilter.Token(kind);
@@ -237,54 +232,51 @@
                             <span class="tl-swatch tl-swatch-@token" aria-hidden="true"></span>@label
                         </label>
                     }
+                    <span class="tl-shortcuts">
+                        <button type="button" class="btn btn-link btn-sm" data-tl-only="@TimelineFilter.Token(TimelineKinds.Changes)"
+                                hidden="@(Model.TimelineKinds == TimelineKinds.Changes)">Only SQL changes</button>
+                        <button type="button" class="btn btn-link btn-sm" data-tl-only=""
+                                hidden="@(Model.TimelineKinds == TimelineKinds.All)">Show everything</button>
+                    </span>
                 </div>
 
                 <span class="tracker-actions">
-                    <button type="button" class="btn btn-outline-secondary btn-sm"
-                            data-sample-for="__dev__" data-sample-title="Pending for development (@devPending change(s))"
-                            data-sample-append="@(Model.DevPending?.CanAppendProcedures == true ? "__dev_procs__" : null)"
-                            data-sample-append-label="@ProcedureOptionLabel(Model.DevPending)">
-                        Dev script
-                        <span class="count-badge @(devPending > 0 ? "count-due" : "")">@devPending</span>
-                    </button>
-                    <form asp-action="MarkAllDeployed" asp-route-id="@project.Id" method="post" class="d-inline"
-                          onsubmit="return confirm('Mark all @devPending outstanding change(s) as reaching development?');">
-                        @Html.AntiForgeryToken()
-                        <input type="hidden" name="environment" value="@DeploymentEnvironment.Development" />
-                        <input type="hidden" name="all" value="@Model.SelectAll.ToString().ToLowerInvariant()" />
-                        <input type="hidden" name="tl" value="@tl" data-sync="tl" />
-                        @foreach (var name in Model.SelectedNames)
-                        {
-                            <input type="hidden" name="table" value="@name" />
-                        }
-                        <button type="submit" class="btn btn-outline-secondary btn-sm" disabled="@(devPending == 0)">
-                            Mark all dev
-                        </button>
-                    </form>
+                    @foreach (var script in Model.Pending)
+                    {
+                        var env = script.Environment;
+                        var key = PayloadKey(env);
+                        var name = DeploymentEnvironments.Name(env);
+                        var shortName = DeploymentEnvironments.ShortName(env);
 
-                    <span class="tracker-divider"></span>
-
-                    <button type="button" class="btn btn-outline-secondary btn-sm"
-                            data-sample-for="__prod__" data-sample-title="Pending for production (@prodPending change(s))"
-                            data-sample-append="@(Model.ProductionPending?.CanAppendProcedures == true ? "__prod_procs__" : null)"
-                            data-sample-append-label="@ProcedureOptionLabel(Model.ProductionPending)">
-                        Production script
-                        <span class="count-badge @(prodPending > 0 ? "count-due" : "")">@prodPending</span>
-                    </button>
-                    <form asp-action="MarkAllDeployed" asp-route-id="@project.Id" method="post" class="d-inline"
-                          onsubmit="return confirm('Mark all @prodPending outstanding change(s) as reaching production?');">
-                        @Html.AntiForgeryToken()
-                        <input type="hidden" name="environment" value="@DeploymentEnvironment.Production" />
-                        <input type="hidden" name="all" value="@Model.SelectAll.ToString().ToLowerInvariant()" />
-                        <input type="hidden" name="tl" value="@tl" data-sync="tl" />
-                        @foreach (var name in Model.SelectedNames)
+                        if (env != Model.Pending[0].Environment)
                         {
-                            <input type="hidden" name="table" value="@name" />
+                            <span class="tracker-divider"></span>
                         }
-                        <button type="submit" class="btn btn-outline-secondary btn-sm" disabled="@(prodPending == 0)">
-                            Mark all production
+
+                        <button type="button" class="btn btn-outline-secondary btn-sm" data-env-script="@key"
+                                title="@(env == DeploymentEnvironment.Local ? LocalNote : null)"
+                                data-sample-for="__@(key)__" data-sample-title="Pending for @(env == DeploymentEnvironment.Local ? "your local database" : name) (@script.Count change(s))"
+                                data-sample-append="@(script.CanAppendProcedures ? $"__{key}_procs__" : null)"
+                                data-sample-append-label="@ProcedureOptionLabel(script)">
+                            @shortName script
+                            <span class="count-badge @(script.Count > 0 ? "count-due" : "")">@script.Count</span>
                         </button>
-                    </form>
+                        <form asp-action="MarkAllDeployed" asp-route-id="@project.Id" method="post" class="d-inline"
+                              onsubmit="return confirm('Mark all @script.Count outstanding change(s) as reaching @(env == DeploymentEnvironment.Local ? "your local database" : name)?');">
+                            @Html.AntiForgeryToken()
+                            <input type="hidden" name="environment" value="@env" />
+                            <input type="hidden" name="all" value="@Model.SelectAll.ToString().ToLowerInvariant()" />
+                            <input type="hidden" name="tl" value="@tl" data-sync="tl" />
+                            @foreach (var selectedName in Model.SelectedNames)
+                            {
+                                <input type="hidden" name="table" value="@selectedName" />
+                            }
+                            <button type="submit" class="btn btn-outline-secondary btn-sm" disabled="@(script.Count == 0)"
+                                    title="@(env == DeploymentEnvironment.Local ? LocalNote : null)">
+                                Mark all @shortName.ToLowerInvariant()
+                            </button>
+                        </form>
+                    }
                 </span>
             </div>
             <div class="card-body">
@@ -311,6 +303,7 @@
 
                             if (entry.Change is { } c)
                             {
+                                var trackers = entry.Trackers ?? new ChangeTrackers(c, null);
                                 var applied = c.Status == ChangeRequestStatus.Applied;
                                 <li class="tl-item @(applied ? "tl-change" : c.Status == ChangeRequestStatus.Failed ? "tl-failed" : "tl-pending")"
                                     data-tl-kind="@kindToken" hidden="@(!shown)">
@@ -349,10 +342,11 @@
                                         @if (applied)
                                         {
                                             <div class="tl-trackers">
-                                                @foreach (var env in new[] { DeploymentEnvironment.Development, DeploymentEnvironment.Production })
+                                                @foreach (var env in DeploymentEnvironments.All)
                                                 {
-                                                    var on = c.IsDeployedTo(env);
-                                                    var label = env == DeploymentEnvironment.Development ? "Dev" : "Production";
+                                                    var on = trackers.IsDeployedTo(env);
+                                                    var isLocal = env == DeploymentEnvironment.Local;
+                                                    var label = DeploymentEnvironments.ShortName(env);
                                                     var boxId = $"dep-{c.Id}-{env}";
                                                     <form asp-action="SetDeployment" asp-route-id="@project.Id" method="post"
                                                           class="tracker-form d-inline">
@@ -366,16 +360,18 @@
                                                         {
                                                             <input type="hidden" name="table" value="@name" />
                                                         }
-                                                        <label class="tracker @(on ? "tracker-on" : "")" for="@boxId">
+                                                        <label class="tracker @(on ? "tracker-on" : "")" for="@boxId"
+                                                               title="@(isLocal ? LocalNote : null)">
                                                             <input type="checkbox" id="@boxId" checked="@on" />
                                                             <span>@label</span>
                                                             @if (on)
                                                             {
                                                                 <span class="tracker-meta">
-                                                                    @c.DeployedUtc(env)!.Value.ToLocalTime().ToString("MMM d")
-                                                                    @if (!string.IsNullOrWhiteSpace(c.DeployedBy(env)))
+                                                                    @trackers.DeployedUtc(env)!.Value.ToLocalTime().ToString("MMM d")
+                                                                    @* Local is always the viewer's own mark, so a name adds nothing. *@
+                                                                    @if (!isLocal && !string.IsNullOrWhiteSpace(trackers.DeployedBy(env)))
                                                                     {
-                                                                        <span>&middot; @c.DeployedBy(env)</span>
+                                                                        <span>&middot; @trackers.DeployedBy(env)</span>
                                                                     }
                                                                 </span>
                                                             }
@@ -394,9 +390,9 @@
                             }
                             else if (entry.Deployment is { } d)
                             {
-                                var toProd = d.Environment == DeploymentEnvironment.Production;
+                                var known = DeploymentEnvironments.IsKnown(d.Environment);
                                 var undone = d.Action == DeploymentAction.Unmarked;
-                                <li class="tl-item @(toProd ? "tl-prod" : "tl-dev") @(undone ? "tl-undo" : "")"
+                                <li class="tl-item tl-@(known ? PayloadKey(d.Environment) : "other") @(undone ? "tl-undo" : "")"
                                     data-tl-kind="@kindToken" hidden="@(!shown)">
                                     <span class="tl-dot" aria-hidden="true"></span>
                                     <div class="tl-body">
@@ -405,7 +401,7 @@
                                             <span class="tl-who">@d.MarkedByUserName</span>
                                         </div>
                                         <div class="tl-title">
-                                            @(undone ? "Taken back out of " : "Moved to ")@(toProd ? "production" : "development")
+                                            @(undone ? "Taken back out of " : "Moved to ")@(!known ? "an environment no longer tracked" : d.Environment == DeploymentEnvironment.Local ? "your local database" : DeploymentEnvironments.Name(d.Environment))
                                             @if (!string.IsNullOrWhiteSpace(d.ChangeTitle))
                                             {
                                                 <span class="small-muted">&middot; @d.ChangeTitle</span>
@@ -441,6 +437,7 @@
                         {
                             <form asp-action="Schema" method="get" id="picker">
                                 <input type="hidden" name="id" value="@project.Id" />
+                                <input type="hidden" name="tab" value="@SchemaTab.Tables" />
                                 <input type="hidden" name="tl" value="@tl" data-sync="tl" />
 
                                 <div class="d-flex gap-2 mb-2">
@@ -708,20 +705,13 @@
     {
         <pre data-sample="__all__">@SampleInsertBuilder.Build(Model.Structure.Selected)</pre>
     }
-    @if (Model.DevPending is { } devScript)
+    @foreach (var script in Model.Pending)
     {
-        <pre data-sample="__dev__">@devScript.Sql</pre>
-        if (devScript.ProcedureSection is { } devProcedures)
+        var key = PayloadKey(script.Environment);
+        <pre data-sample="__@(key)__">@script.Sql</pre>
+        if (script.ProcedureSection is { } procedures)
         {
-            <pre data-sample="__dev_procs__">@devProcedures</pre>
-        }
-    }
-    @if (Model.ProductionPending is { } prodScript)
-    {
-        <pre data-sample="__prod__">@prodScript.Sql</pre>
-        if (prodScript.ProcedureSection is { } prodProcedures)
-        {
-            <pre data-sample="__prod_procs__">@prodProcedures</pre>
+            <pre data-sample="__@(key)_procs__">@procedures</pre>
         }
     }
 </div>
@@ -752,6 +742,19 @@
 </div>
 
 @functions {
+    /// <summary>Why local looks different from the others: it is each user's own.</summary>
+    private const string LocalNote =
+        "Local is your own database: what you mark here is tracked for you only, and others see their own.";
+
+    /// <summary>How an environment is keyed in the page: local, dev or prod.</summary>
+    private static string PayloadKey(DeploymentEnvironment environment) => environment switch
+    {
+        DeploymentEnvironment.Local => "local",
+        DeploymentEnvironment.Development => "dev",
+        DeploymentEnvironment.Production => "prod",
+        _ => throw new ArgumentOutOfRangeException(nameof(environment))
+    };
+
     /// <summary>
     /// The modal's offer to append stored procedures to a pending script, naming the tables;
     /// null when there is nothing to offer.
@@ -823,12 +826,13 @@
 
         setFormParam('tl', '@(tl ?? "")');
 
-        // Tabs: remember the open tab.
+        // Tabs: remember the open tab. The address leaves out the tab it would open on anyway.
         (function () {
+            const defaultTab = '@Model.DefaultTab';
             document.querySelectorAll('#schema-tabs [data-bs-toggle="tab"]').forEach(function (button) {
                 button.addEventListener('shown.bs.tab', function () {
                     const tab = button.dataset.tab;
-                    setAddressParam('tab', tab === '@SchemaTab.Tables' ? '' : tab);
+                    setAddressParam('tab', tab === defaultTab ? '' : tab);
                     setFormParam('tab', tab);
                 });
             });
@@ -836,11 +840,14 @@
 
         // Timeline filter: each kind can be switched on or off. The page holds the newest
         // entries of every kind, so the newest of whichever kinds are on can be shown without
-        // asking the server again.
+        // asking the server again. The last choice is remembered in this browser and used
+        // whenever the address does not name one.
         (function () {
             const list = document.getElementById('timeline');
             const toggles = Array.from(document.querySelectorAll('input[data-tl-kind]'));
             if (toggles.length === 0) { return; }
+
+            const storageKey = 'voot.timeline.kinds';
 
             const empty = document.getElementById('tl-empty');
             const limit = document.getElementById('tl-limit');
@@ -879,9 +886,38 @@
                     if (value) { url.searchParams.set('tl', value); } else { url.searchParams.delete('tl'); }
                     link.href = url.pathname + url.search;
                 });
+
+                // Each shortcut hides while the timeline already shows what it would.
+                document.querySelectorAll('[data-tl-only]').forEach(function (button) {
+                    button.hidden = button.dataset.tlOnly === value;
+                });
+
+                try {
+                    if (value) { localStorage.setItem(storageKey, value); } else { localStorage.removeItem(storageKey); }
+                } catch { /* storage may be off; the address still carries the choice */ }
+            }
+
+            // Switches on exactly the kinds a value names: '' for every kind, 'none' for none.
+            function choose(value) {
+                const wanted = value === '' ? allKinds : (value === 'none' ? [] : value.split(','));
+                toggles.forEach(t => { t.checked = wanted.includes(t.dataset.tlKind); });
+                apply();
             }
 
             toggles.forEach(t => t.addEventListener('change', apply));
+
+            document.querySelectorAll('[data-tl-only]').forEach(function (button) {
+                button.addEventListener('click', function () { choose(button.dataset.tlOnly); });
+            });
+
+            if (!new URL(window.location.href).searchParams.has('tl')) {
+                let stored = null;
+                try { stored = localStorage.getItem(storageKey); } catch { /* storage may be off */ }
+
+                const readable = stored !== null &&
+                    (stored === 'none' || stored.split(',').every(k => allKinds.includes(k)));
+                if (readable) { choose(stored); }
+            }
         })();
 
         // Select all / clear act on the rows the filter currently shows, so filtering then

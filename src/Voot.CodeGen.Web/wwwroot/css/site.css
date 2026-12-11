@@ -288,6 +288,7 @@ details summary { cursor: pointer; }
 
 .tl-change .tl-dot  { background: var(--accent); }
 .tl-failed .tl-dot  { background: var(--bad); }
+.tl-local .tl-dot   { background: #dc6803; }
 .tl-dev .tl-dot     { background: #6941c6; }
 .tl-prod .tl-dot    { background: var(--ok); }
 .tl-undo .tl-dot    { background: #fff; box-shadow: 0 0 0 2px var(--muted), 0 0 0 5px #fff; }
@@ -380,7 +381,10 @@ details summary { cursor: pointer; }
 .tl-swatch { width: .6rem; height: .6rem; border-radius: 50%; flex: 0 0 auto; }
 .tl-swatch-changes { background: var(--accent); }
 .tl-swatch-failed { background: var(--bad); }
-.tl-swatch-moves { background: linear-gradient(90deg, #6941c6 50%, var(--ok) 50%); }
+.tl-swatch-moves { background: linear-gradient(90deg, #dc6803 33%, #6941c6 33% 66%, var(--ok) 66%); }
+.tl-shortcuts { display: inline-flex; gap: .1rem; margin-left: .2rem; }
+.tl-shortcuts .btn-link { padding: .1rem .35rem; font-size: .8rem; text-decoration: none; }
+.tl-shortcuts .btn-link:hover { text-decoration: underline; }
 
 /* ---- tables tab: structure, CREATE TABLE and procedures side by side ---- */
 
@@ -419,3 +423,9 @@ pre.code-box {
 .proc-list li { padding: .05rem 0; overflow-wrap: anywhere; }
 
 .sample-option { margin-bottom: .6rem; }
+
+/* ---- run page: generated file viewer ---- */
+a.file-link { color: inherit; text-decoration: none; border-bottom: 1px dotted currentColor; }
+a.file-link:hover, a.file-link:focus-visible { color: var(--bs-link-color, #0d6efd); border-bottom-style: solid; }
+.file-modal-title { font-size: .95rem; overflow-wrap: anywhere; }
+pre.file-content { max-height: none; min-height: 8rem; margin: 0; white-space: pre; tab-size: 4; }

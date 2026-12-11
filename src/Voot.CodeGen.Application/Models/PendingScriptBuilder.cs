@@ -26,7 +26,7 @@ public static class PendingScriptBuilder
     {
         ArgumentNullException.ThrowIfNull(pending);
 
-        var label = environment == DeploymentEnvironment.Development ? "development" : "production";
+        var label = DeploymentEnvironments.Name(environment);
         var builder = new StringBuilder();
 
         builder.Append("-- ").Append(new string('=', 68)).Append('\n');

@@ -43,6 +43,7 @@ public static class DependencyInjection
         // ---- application ports ----
         services.AddSingleton<IClock, SystemClock>();
         services.AddSingleton<IArchiveBuilder, ZipArchiveBuilder>();
+        services.AddSingleton<IArchiveReader, ZipArchiveReader>();
         services.AddSingleton<ISchemaReader, SqlServerSchemaReader>();
         services.AddSingleton<ICodeGenerator, CodeGenerator>();
         services.AddScoped<ISqlScriptExecutor, SqlScriptExecutor>();
@@ -70,6 +71,7 @@ public static class DependencyInjection
         services.AddScoped<SchemaChangeService>();
         services.AddScoped<DeploymentTrackingService>();
         services.AddScoped<ArtifactDownloadService>();
+        services.AddScoped<GeneratedFileService>();
         services.AddScoped<GenerationPipeline>();
 
         // ---- startup and maintenance ----

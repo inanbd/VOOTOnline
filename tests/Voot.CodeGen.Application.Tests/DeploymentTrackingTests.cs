@@ -154,3 +154,112 @@ public class ChangeRequestTrackerTests
         Assert.False(change.IsPendingFor(DeploymentEnvironment.Production));
     }
 }
+
+public class LocalTrackingTests
+{
+    private static ChangeRequest Applied() => new()
+    {
+        ProjectId = Guid.NewGuid(),
+        SubmittedByUserId = "u1",
+        SqlText = "SELECT 1;",
+        Status = ChangeRequestStatus.Applied
+    };
+
+    private static LocalDeployment MarkBy(ChangeRequest change, string userId, string userName) => new()
+    {
+        ChangeRequestId = change.Id,
+        UserId = userId,
+        UserName = userName,
+        DeployedUtc = new DateTimeOffset(2026, 12, 1, 9, 30, 0, TimeSpan.Zero)
+    };
+
+    [Fact]
+    public void Local_is_outstanding_for_a_viewer_who_has_not_marked_it()
+    {
+        var trackers = new ChangeTrackers(Applied(), Local: null);
+
+        Assert.False(trackers.IsDeployedTo(DeploymentEnvironment.Local));
+        Assert.True(trackers.IsPendingFor(DeploymentEnvironment.Local));
+        Assert.Null(trackers.DeployedUtc(DeploymentEnvironment.Local));
+    }
+
+    [Fact]
+    public void Local_follows_the_viewers_own_mark_and_leaves_the_shared_ones_alone()
+    {
+        var change = Applied();
+        var trackers = new ChangeTrackers(change, MarkBy(change, "u2", "dana"));
+
+        Assert.True(trackers.IsDeployedTo(DeploymentEnvironment.Local));
+        Assert.False(trackers.IsPendingFor(DeploymentEnvironment.Local));
+        Assert.Equal("dana", trackers.DeployedBy(DeploymentEnvironment.Local));
+        Assert.Equal(new DateTimeOffset(2026, 12, 1, 9, 30, 0, TimeSpan.Zero), trackers.DeployedUtc(DeploymentEnvironment.Local));
+
+        // Marking local says nothing about development or production.
+        Assert.True(trackers.IsPendingFor(DeploymentEnvironment.Development));
+        Assert.True(trackers.IsPendingFor(DeploymentEnvironment.Production));
+    }
+
+    [Fact]
+    public void Shared_environments_come_from_the_change_whoever_is_looking()
+    {
+        var change = Applied();
+        change.DeployedToProductionUtc = DateTimeOffset.UtcNow;
+        change.DeployedToProductionByUserName = "admin";
+
+        var mine = new ChangeTrackers(change, null);
+        var theirs = new ChangeTrackers(change, MarkBy(change, "u2", "dana"));
+
+        Assert.True(mine.IsDeployedTo(DeploymentEnvironment.Production));
+        Assert.True(theirs.IsDeployedTo(DeploymentEnvironment.Production));
+        Assert.Equal("admin", mine.DeployedBy(DeploymentEnvironment.Production));
+    }
+
+    [Fact]
+    public void A_failed_change_is_never_pending_locally_either()
+    {
+        var change = Applied();
+        change.Status = ChangeRequestStatus.Failed;
+
+        Assert.False(new ChangeTrackers(change, null).IsPendingFor(DeploymentEnvironment.Local));
+    }
+
+    [Fact]
+    public void The_change_itself_refuses_to_answer_for_local()
+    {
+        // Local has an answer per user only; asking the change would silently mean "nobody".
+        var change = Applied();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => change.IsDeployedTo(DeploymentEnvironment.Local));
+        Assert.Throws<ArgumentOutOfRangeException>(() => change.DeployedUtc(DeploymentEnvironment.Local));
+        Assert.Throws<ArgumentOutOfRangeException>(() => change.DeployedBy(DeploymentEnvironment.Local));
+    }
+
+    [Fact]
+    public void Lists_local_first_then_development_then_production()
+    {
+        Assert.Equal(
+            [DeploymentEnvironment.Local, DeploymentEnvironment.Development, DeploymentEnvironment.Production],
+            DeploymentEnvironments.All);
+
+        Assert.Equal(["local", "development", "production"], DeploymentEnvironments.All.Select(DeploymentEnvironments.Name));
+        Assert.Equal(["Local", "Dev", "Production"], DeploymentEnvironments.All.Select(DeploymentEnvironments.ShortName));
+    }
+
+    [Fact]
+    public void An_unknown_environment_number_is_not_known()
+    {
+        var unknown = (DeploymentEnvironment)7;
+
+        Assert.False(DeploymentEnvironments.IsKnown(unknown));
+        Assert.Throws<ArgumentOutOfRangeException>(() => DeploymentEnvironments.Name(unknown));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ChangeTrackers(Applied(), null).IsDeployedTo(unknown));
+    }
+
+    [Fact]
+    public void A_pending_script_for_local_says_so()
+    {
+        var script = PendingScriptBuilder.Build("Shop", DeploymentEnvironment.Local, [Applied()], DateTimeOffset.UtcNow);
+
+        Assert.Contains("-- Pending for local: 1 change", script, StringComparison.Ordinal);
+    }
+}

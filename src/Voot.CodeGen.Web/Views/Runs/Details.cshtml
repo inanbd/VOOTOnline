@@ -140,7 +140,12 @@
                 @foreach (var file in Model.Detail.Files)
                 {
                     <tr>
-                        <td class="mono">@file.RelativePath</td>
+                        <td class="mono">
+                            @* A plain link opens the bare text in its own tab; a click opens it here instead. *@
+                            <a class="file-link" href="@Url.Action("ViewFile", "Runs", new { id = run.Id, fileId = file.Id, raw = true })"
+                               data-file-url="@Url.Action("ViewFile", "Runs", new { id = run.Id, fileId = file.Id })"
+                               data-file-path="@file.RelativePath" title="Show this file">@file.RelativePath</a>
+                        </td>
                         <td class="small-muted">@file.Emitter</td>
                         <td class="small-muted">@file.TableName</td>
                         <td class="num">@($"{file.SizeBytes:N0}")</td>
@@ -152,7 +157,130 @@
     </div>
 }
 
+@if (Model.Detail.Files.Count > 0)
+{
+    <div class="modal fade" id="file-modal" tabindex="-1" aria-labelledby="file-modal-title" aria-hidden="true">
+        <div class="modal-dialog modal-xl modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title mono file-modal-title" id="file-modal-title"></h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="alert alert-warning py-2 small" id="file-note" role="note" hidden></div>
+                    <pre class="detail file-content" id="file-content" aria-live="polite"></pre>
+                </div>
+                <div class="modal-footer justify-content-between">
+                    <span class="small-muted" id="file-status" role="status" aria-live="polite"></span>
+                    <span>
+                        <a class="btn btn-outline-secondary btn-sm" id="file-raw" target="_blank" rel="noopener">Open in new tab</a>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Close</button>
+                        <button type="button" class="btn btn-primary btn-sm" id="file-copy" disabled>Copy</button>
+                    </span>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
 @section Scripts {
+    @if (Model.Detail.Files.Count > 0)
+    {
+        <script>
+            // Clicking a generated file shows its text in a popup. The text is fetched when asked
+            // for and always written as text, never as markup.
+            (function () {
+                const modalEl = document.getElementById('file-modal');
+                const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
+                const title = document.getElementById('file-modal-title');
+                const note = document.getElementById('file-note');
+                const content = document.getElementById('file-content');
+                const status = document.getElementById('file-status');
+                const raw = document.getElementById('file-raw');
+                const copy = document.getElementById('file-copy');
+                let request = 0;
+
+                function show(text, message, warn) {
+                    content.textContent = text;
+                    note.textContent = message || '';
+                    note.hidden = !message;
+                    note.classList.toggle('alert-warning', !!warn);
+                    note.classList.toggle('alert-secondary', !warn);
+                }
+
+                async function open(link) {
+                    const mine = ++request;
+                    title.textContent = link.dataset.filePath;
+                    raw.href = link.href;
+                    raw.hidden = false;
+                    copy.disabled = true;
+                    status.textContent = '';
+                    show('Loading…', null, false);
+                    modal.show();
+
+                    try {
+                        const response = await fetch(link.dataset.fileUrl, { headers: { 'Accept': 'application/json' } });
+                        if (mine !== request) { return; }
+
+                        if (!response.ok) {
+                            raw.hidden = true;
+                            show('', response.status === 404
+                                ? 'This file could not be found.'
+                                : 'The file could not be loaded (' + response.status + ').', true);
+                            return;
+                        }
+
+                        const file = await response.json();
+                        if (mine !== request) { return; }
+
+                        const notes = [];
+                        if (file.note) { notes.push(file.note); }
+                        if (file.truncated) { notes.push('The file is longer than this viewer shows; only the start is here.'); }
+
+                        raw.hidden = file.content === null;
+                        show(file.content === null ? '' : file.content, notes.join(' '), file.source !== 'archive');
+                        copy.disabled = file.content === null;
+                    } catch {
+                        if (mine === request) {
+                            show('', 'The file could not be loaded. Check the connection and try again.', true);
+                        }
+                    }
+                }
+
+                document.querySelectorAll('a.file-link').forEach(function (link) {
+                    link.addEventListener('click', function (event) {
+                        // Ctrl, Cmd, Shift or a middle click keeps the usual "open in a tab".
+                        if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) { return; }
+                        event.preventDefault();
+                        open(link);
+                    });
+                });
+
+                copy.addEventListener('click', async function () {
+                    try {
+                        await navigator.clipboard.writeText(content.textContent);
+                        status.textContent = 'Copied.';
+                    } catch {
+                        // Without a secure context the Clipboard API is unavailable; select the
+                        // text so it can be copied by hand.
+                        const range = document.createRange();
+                        range.selectNodeContents(content);
+                        const selection = window.getSelection();
+                        selection.removeAllRanges();
+                        selection.addRange(range);
+                        status.textContent = 'Selected: press Ctrl+C to copy.';
+                    }
+                });
+
+                // A closed popup forgets the file, so a slow answer cannot land in the next one.
+                modalEl.addEventListener('hidden.bs.modal', function () {
+                    request++;
+                    content.textContent = '';
+                });
+            })();
+        </script>
+    }
+
     @if (!run.IsTerminal)
     {
         <script>

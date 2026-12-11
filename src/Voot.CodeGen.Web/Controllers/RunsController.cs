@@ -10,6 +10,7 @@ public sealed class RunsController(
     ChangeSubmissionService submissions,
     RunHistoryService history,
     ArtifactDownloadService downloads,
+    GeneratedFileService generatedFiles,
     ProjectAccessService access) : Controller
 {
     /// <summary>The SQL editor for a project.</summary>
@@ -84,6 +85,43 @@ public sealed class RunsController(
         var (content, fileName) = await downloads.OpenAsync(id, cancellationToken);
 
         return File(content, "application/zip", fileName);
+    }
+
+    /// <summary>
+    /// One generated file's text: JSON for the run page's viewer, or with <paramref name="raw"/>
+    /// the bare text, to open in a tab of its own.
+    /// </summary>
+    [HttpGet]
+    public async Task<IActionResult> ViewFile(Guid id, long fileId, bool raw, CancellationToken cancellationToken)
+    {
+        var view = await generatedFiles.ReadAsync(id, fileId, cancellationToken);
+
+        if (!raw)
+        {
+            return Json(new
+            {
+                path = view.File.RelativePath,
+                content = view.Content,
+                truncated = view.Truncated,
+                source = view.Source.ToString().ToLowerInvariant(),
+                note = view.Note
+            });
+        }
+
+        if (view.Content is null)
+        {
+            return NotFound(view.Note);
+        }
+
+        // Shown as text whatever the file is: generated code must never be run by the browser.
+        Response.Headers.XContentTypeOptions = "nosniff";
+        Response.Headers.ContentSecurityPolicy = "default-src 'none'; sandbox";
+
+        var text = view.Note is null && !view.Truncated
+            ? view.Content
+            : $"{view.Content}{(view.Truncated ? "\n\n[Cut short: the file is longer than this viewer shows.]" : "")}";
+
+        return Content(text, "text/plain; charset=utf-8");
     }
 
     private async Task<IActionResult> RedisplaySubmitAsync(

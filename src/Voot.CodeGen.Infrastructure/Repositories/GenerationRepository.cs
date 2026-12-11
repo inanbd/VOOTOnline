@@ -125,25 +125,40 @@ public sealed class GenerationRepository(ISqlConnectionFactory connectionFactory
 
         try
         {
-            // The column pair is chosen here rather than interpolated, so the environment value
-            // can never reach the statement text.
-            var sql = environment == DeploymentEnvironment.Development
-                ? """
-                  UPDATE [dbo].[ChangeRequests]
-                  SET [DeployedToDevUtc] = @utc, [DeployedToDevByUserName] = @userName
-                  WHERE [Id] = @changeRequestId;
-                  """
-                : """
-                  UPDATE [dbo].[ChangeRequests]
-                  SET [DeployedToProductionUtc] = @utc, [DeployedToProductionByUserName] = @userName
-                  WHERE [Id] = @changeRequestId;
-                  """;
+            // The statement is chosen here rather than interpolated, so the environment value can
+            // never reach the statement text; an unknown value is refused, not mapped. Local is the
+            // user's own: their row is added or removed, and nobody else's mark is touched.
+            var sql = environment switch
+            {
+                DeploymentEnvironment.Local when deployed => """
+                    IF NOT EXISTS (SELECT 1 FROM [dbo].[ChangeLocalDeployments] WITH (UPDLOCK, HOLDLOCK)
+                                   WHERE [ChangeRequestId] = @changeRequestId AND [UserId] = @userId)
+                        INSERT INTO [dbo].[ChangeLocalDeployments] ([ChangeRequestId], [UserId], [UserName], [DeployedUtc])
+                        VALUES (@changeRequestId, @userId, @userName, @utc);
+                    """,
+                DeploymentEnvironment.Local => """
+                    DELETE FROM [dbo].[ChangeLocalDeployments]
+                    WHERE [ChangeRequestId] = @changeRequestId AND [UserId] = @userId;
+                    """,
+                DeploymentEnvironment.Development => """
+                    UPDATE [dbo].[ChangeRequests]
+                    SET [DeployedToDevUtc] = @utc, [DeployedToDevByUserName] = @userName
+                    WHERE [Id] = @changeRequestId;
+                    """,
+                DeploymentEnvironment.Production => """
+                    UPDATE [dbo].[ChangeRequests]
+                    SET [DeployedToProductionUtc] = @utc, [DeployedToProductionByUserName] = @userName
+                    WHERE [Id] = @changeRequestId;
+                    """,
+                _ => throw new ArgumentOutOfRangeException(nameof(environment), environment, "Not a known deployment environment.")
+            };
 
             await connection.ExecuteAsync(new CommandDefinition(
                 sql,
                 new
                 {
                     changeRequestId,
+                    userId,
                     utc = deployed ? markedUtc : (DateTimeOffset?)null,
                     userName = deployed ? userName : null
                 },
@@ -184,46 +199,95 @@ public sealed class GenerationRepository(ISqlConnectionFactory connectionFactory
     public async Task<IReadOnlyList<ChangeRequest>> GetPendingChangesAsync(
         Guid projectId,
         DeploymentEnvironment environment,
+        string? viewerUserId,
         CancellationToken cancellationToken = default)
     {
+        // Local means the viewer's own database: with nobody signed in there is no one to ask about.
+        if (environment == DeploymentEnvironment.Local && string.IsNullOrEmpty(viewerUserId))
+            throw new ArgumentException("Local is tracked per user, so it needs the user.", nameof(viewerUserId));
+
         await using var connection = await connectionFactory.OpenAsync(cancellationToken);
 
         // Oldest first: the combined script has to replay in the order the changes were applied.
-        var sql = environment == DeploymentEnvironment.Development
-            ? """
-              SELECT * FROM [dbo].[ChangeRequests]
-              WHERE [ProjectId] = @projectId AND [Status] = @applied AND [DeployedToDevUtc] IS NULL
-              ORDER BY [AppliedUtc], [SubmittedUtc];
-              """
-            : """
-              SELECT * FROM [dbo].[ChangeRequests]
-              WHERE [ProjectId] = @projectId AND [Status] = @applied AND [DeployedToProductionUtc] IS NULL
-              ORDER BY [AppliedUtc], [SubmittedUtc];
-              """;
+        var sql = environment switch
+        {
+            DeploymentEnvironment.Local => """
+                SELECT c.* FROM [dbo].[ChangeRequests] c
+                WHERE c.[ProjectId] = @projectId AND c.[Status] = @applied
+                  AND NOT EXISTS (SELECT 1 FROM [dbo].[ChangeLocalDeployments] l
+                                  WHERE l.[ChangeRequestId] = c.[Id] AND l.[UserId] = @userId)
+                ORDER BY c.[AppliedUtc], c.[SubmittedUtc];
+                """,
+            DeploymentEnvironment.Development => """
+                SELECT * FROM [dbo].[ChangeRequests]
+                WHERE [ProjectId] = @projectId AND [Status] = @applied AND [DeployedToDevUtc] IS NULL
+                ORDER BY [AppliedUtc], [SubmittedUtc];
+                """,
+            DeploymentEnvironment.Production => """
+                SELECT * FROM [dbo].[ChangeRequests]
+                WHERE [ProjectId] = @projectId AND [Status] = @applied AND [DeployedToProductionUtc] IS NULL
+                ORDER BY [AppliedUtc], [SubmittedUtc];
+                """,
+            _ => throw new ArgumentOutOfRangeException(nameof(environment), environment, "Not a known deployment environment.")
+        };
 
         var rows = await connection.QueryAsync<ChangeRequest>(new CommandDefinition(
             sql,
-            new { projectId, applied = (int)ChangeRequestStatus.Applied },
+            new { projectId, applied = (int)ChangeRequestStatus.Applied, userId = viewerUserId },
             cancellationToken: cancellationToken));
 
         return [.. rows];
     }
 
     public async Task<IReadOnlyList<ChangeDeployment>> GetDeploymentLogAsync(
-        Guid projectId, int take = 100, CancellationToken cancellationToken = default)
+        Guid projectId, int take, string? viewerUserId, CancellationToken cancellationToken = default)
     {
         await using var connection = await connectionFactory.OpenAsync(cancellationToken);
 
+        // Local moves belong to whoever made them, so the filter runs before TOP: a busy
+        // colleague's local marks never push the viewer's own history out of the window.
         var rows = await connection.QueryAsync<ChangeDeployment>(new CommandDefinition(
             """
             SELECT TOP (@take) * FROM [dbo].[ChangeDeployments]
             WHERE [ProjectId] = @projectId
+              AND ([Environment] <> @local OR [MarkedByUserId] = @userId)
             ORDER BY [MarkedUtc] DESC, [Id] DESC;
             """,
-            new { projectId, take },
+            new { projectId, take, local = (int)DeploymentEnvironment.Local, userId = viewerUserId },
             cancellationToken: cancellationToken));
 
         return [.. rows];
+    }
+
+    public async Task<IReadOnlyList<LocalDeployment>> GetLocalDeploymentsAsync(
+        Guid projectId, string userId, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await connectionFactory.OpenAsync(cancellationToken);
+
+        var rows = await connection.QueryAsync<LocalDeployment>(new CommandDefinition(
+            """
+            SELECT l.* FROM [dbo].[ChangeLocalDeployments] l
+            INNER JOIN [dbo].[ChangeRequests] c ON c.[Id] = l.[ChangeRequestId]
+            WHERE c.[ProjectId] = @projectId AND l.[UserId] = @userId;
+            """,
+            new { projectId, userId },
+            cancellationToken: cancellationToken));
+
+        return [.. rows];
+    }
+
+    public async Task<LocalDeployment?> GetLocalDeploymentAsync(
+        Guid changeRequestId, string userId, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await connectionFactory.OpenAsync(cancellationToken);
+
+        return await connection.QuerySingleOrDefaultAsync<LocalDeployment>(new CommandDefinition(
+            """
+            SELECT * FROM [dbo].[ChangeLocalDeployments]
+            WHERE [ChangeRequestId] = @changeRequestId AND [UserId] = @userId;
+            """,
+            new { changeRequestId, userId },
+            cancellationToken: cancellationToken));
     }
 
     // ---- runs -------------------------------------------------------------------------

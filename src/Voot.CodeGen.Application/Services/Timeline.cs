@@ -14,7 +14,7 @@ public enum TimelineKinds
     /// <summary>SQL changes that failed.</summary>
     Failed = 2,
 
-    /// <summary>Changes marked into, or taken back out of, development or production.</summary>
+    /// <summary>Changes marked into, or taken back out of, local, development or production.</summary>
     Moves = 4,
 
     All = Changes | Failed | Moves
@@ -30,6 +30,12 @@ public sealed record TimelineEntry(
     ChangeDeployment? Deployment)
 {
     public bool IsChange => Change is not null;
+
+    /// <summary>
+    /// For a change, its trackers as the viewer sees them: local is their own mark. Null for a
+    /// move.
+    /// </summary>
+    public ChangeTrackers? Trackers { get; init; }
 
     /// <summary>Which of the timeline's kinds this entry belongs to.</summary>
     public TimelineKinds Kind => Change switch

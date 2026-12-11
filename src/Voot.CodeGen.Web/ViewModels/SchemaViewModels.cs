@@ -31,7 +31,10 @@ public sealed record SchemaViewModel
     public TimelineKinds TimelineKinds { get; init; } = TimelineKinds.All;
 
     /// <summary>The open tab: <see cref="SchemaTab.Tables"/> or <see cref="SchemaTab.Timeline"/>.</summary>
-    public string ActiveTab { get; init; } = SchemaTab.Tables;
+    public string ActiveTab { get; init; } = SchemaTab.Timeline;
+
+    /// <summary>The tab this address opens on when it names none, so the page can leave it out.</summary>
+    public string DefaultTab { get; init; } = SchemaTab.Timeline;
 
     /// <summary>The schema page's own address for this view, selection and filter included.</summary>
     public string? SchemaUrl { get; init; }
@@ -39,11 +42,11 @@ public sealed record SchemaViewModel
     /// <summary>The CREATE TABLE script and stored procedures of each selected table, in order.</summary>
     public IReadOnlyList<TableScripts> TableScripts { get; init; } = [];
 
-    /// <summary>The combined script still outstanding for development.</summary>
-    public PendingScript? DevPending { get; init; }
-
-    /// <summary>The combined script still outstanding for production.</summary>
-    public PendingScript? ProductionPending { get; init; }
+    /// <summary>
+    /// The combined script still outstanding for each environment, in
+    /// <see cref="DeploymentEnvironments.All"/> order.
+    /// </summary>
+    public IReadOnlyList<PendingScript> Pending { get; init; } = [];
 
     /// <summary>The SQL to put back in the editor after a failed run, so it is not lost.</summary>
     public string? SqlText { get; init; }
@@ -71,9 +74,17 @@ public static class SchemaTab
 
     public const string Timeline = "timeline";
 
-    /// <summary>A known tab, or <see cref="Tables"/> for anything else.</summary>
-    public static string Normalize(string? tab) =>
-        string.Equals(tab, Timeline, StringComparison.OrdinalIgnoreCase) ? Timeline : Tables;
+    /// <summary>
+    /// The tab a page opens on when its address names none: the timeline, unless the address
+    /// picks tables, which someone who picked them came to see.
+    /// </summary>
+    public static string Default(bool hasSelection) => hasSelection ? Tables : Timeline;
+
+    /// <summary>The tab the address names, or <see cref="Default"/> when it names none or an unknown one.</summary>
+    public static string Normalize(string? tab, bool hasSelection) =>
+        string.Equals(tab, Timeline, StringComparison.OrdinalIgnoreCase) ? Timeline
+        : string.Equals(tab, Tables, StringComparison.OrdinalIgnoreCase) ? Tables
+        : Default(hasSelection);
 }
 
 /// <summary>

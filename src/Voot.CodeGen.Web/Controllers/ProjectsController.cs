@@ -42,6 +42,7 @@ public sealed class ProjectsController(
     /// Browses the current structure of the project's database. Tables are chosen with
     /// <paramref name="tables"/>, or all of them with <paramref name="all"/>; <paramref name="tab"/>
     /// opens the Tables or Timeline tab, and <paramref name="tl"/> picks what the timeline shows.
+    /// Without a tab the page opens on the timeline, or on the tables when some are picked.
     /// All of it lives in the query string so a particular view is linkable.
     /// </summary>
     [HttpGet]
@@ -112,6 +113,13 @@ public sealed class ProjectsController(
     {
         var database = structure.Database;
         var settings = structure.Project.Settings;
+        var activeTab = SchemaTab.Normalize(tab, HasSelection(selected, all));
+        var pending = new List<PendingScript>();
+
+        foreach (var environment in DeploymentEnvironments.All)
+        {
+            pending.Add(await deployments.GetPendingScriptAsync(id, environment, database, cancellationToken));
+        }
 
         return new SchemaViewModel
         {
@@ -120,16 +128,14 @@ public sealed class ProjectsController(
             SelectedNames = all
                 ? [.. structure.Tables.Select(t => t.Name)]
                 : new HashSet<string>(selected, StringComparer.OrdinalIgnoreCase),
-            ActiveTab = SchemaTab.Normalize(tab),
+            ActiveTab = activeTab,
+            DefaultTab = SchemaTab.Default(HasSelection(selected, all)),
             // Run SQL answers a POST at its own address; the page swaps in this one, so a reload
             // or a copied link asks for the schema page rather than repeating the POST.
-            SchemaUrl = Url.Action(nameof(Schema), SchemaRoute(id, selected, all, SchemaTab.Normalize(tab), tl)),
+            SchemaUrl = Url.Action(nameof(Schema), SchemaRoute(id, selected, all, activeTab, tl)),
             TimelineKinds = TimelineFilter.Parse(tl),
             Timeline = await deployments.GetTimelineAsync(id, TimelineFilter.DefaultTake, cancellationToken),
-            DevPending = await deployments.GetPendingScriptAsync(
-                id, DeploymentEnvironment.Development, database, cancellationToken),
-            ProductionPending = await deployments.GetPendingScriptAsync(
-                id, DeploymentEnvironment.Production, database, cancellationToken),
+            Pending = pending,
             TableScripts = [.. structure.Selected.Select(t => new TableScripts(
                 t,
                 CreateTableScriptBuilder.Build(t),
@@ -167,7 +173,7 @@ public sealed class ProjectsController(
         CancellationToken cancellationToken = default)
     {
         var marked = await deployments.MarkAllPendingAsync(id, environment, cancellationToken);
-        var label = environment == DeploymentEnvironment.Development ? "development" : "production";
+        var label = DeploymentEnvironments.Name(environment);
 
         TempData["Status"] = marked == 0
             ? $"Nothing was outstanding for {label}."
@@ -197,7 +203,8 @@ public sealed class ProjectsController(
             route["table"] = tables;
         }
 
-        if (tab != SchemaTab.Tables)
+        // The tab is written only when it is not the one the page would open on anyway.
+        if (tab != SchemaTab.Default(HasSelection(tables, all)))
         {
             route["tab"] = tab;
         }
@@ -210,6 +217,9 @@ public sealed class ProjectsController(
 
         return route;
     }
+
+    /// <summary>True when the address picks tables, which makes Tables the tab to open on.</summary>
+    private static bool HasSelection(string[]? tables, bool all) => all || tables is { Length: > 0 };
 
     /// <summary>Largest SQL file accepted when creating a project.</summary>
     public const int MaxSqlFileBytes = 20 * 1024 * 1024;

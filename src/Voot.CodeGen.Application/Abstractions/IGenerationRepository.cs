@@ -29,7 +29,8 @@ public interface IGenerationRepository
 
     /// <summary>
     /// Records a change moving into, or out of, an environment: updates the change's state and
-    /// appends to the deployment log in one transaction.
+    /// appends to the deployment log in one transaction. For local, the state is
+    /// <paramref name="userId"/>'s own.
     /// </summary>
     Task SetDeploymentAsync(
         Guid changeRequestId,
@@ -40,15 +41,30 @@ public interface IGenerationRepository
         DateTimeOffset markedUtc,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Applied changes that have not yet been marked as reaching the environment, oldest first.</summary>
+    /// <summary>
+    /// Applied changes that have not yet been marked as reaching the environment, oldest first.
+    /// For local, "marked" means by <paramref name="viewerUserId"/>, which local requires.
+    /// </summary>
     Task<IReadOnlyList<ChangeRequest>> GetPendingChangesAsync(
         Guid projectId,
         DeploymentEnvironment environment,
+        string? viewerUserId,
         CancellationToken cancellationToken = default);
 
-    /// <summary>The history of deployment moves for a project, newest first.</summary>
+    /// <summary>
+    /// The history of deployment moves for a project, newest first. Local moves are
+    /// <paramref name="viewerUserId"/>'s own only; nobody else's local database is their concern.
+    /// </summary>
     Task<IReadOnlyList<ChangeDeployment>> GetDeploymentLogAsync(
-        Guid projectId, int take = 100, CancellationToken cancellationToken = default);
+        Guid projectId, int take, string? viewerUserId, CancellationToken cancellationToken = default);
+
+    /// <summary>The changes of a project that a user has marked as reaching their local database.</summary>
+    Task<IReadOnlyList<LocalDeployment>> GetLocalDeploymentsAsync(
+        Guid projectId, string userId, CancellationToken cancellationToken = default);
+
+    /// <summary>A user's local mark on one change, or null when they have not marked it.</summary>
+    Task<LocalDeployment?> GetLocalDeploymentAsync(
+        Guid changeRequestId, string userId, CancellationToken cancellationToken = default);
 
     // ---- runs ----
 

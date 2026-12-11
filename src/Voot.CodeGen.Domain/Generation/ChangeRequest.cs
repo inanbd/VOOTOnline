@@ -97,7 +97,9 @@ public sealed class ChangeRequest
     // ---- deployment trackers ----
     // Set when someone marks the change as having reached that environment. Null means it is
     // still outstanding there. Only an applied change can be marked: a failed script never ran,
-    // so replaying it elsewhere would be wrong.
+    // so replaying it elsewhere would be wrong. Development and production are shared, so they
+    // live here; local is each user's own database, so it is tracked per user in
+    // LocalDeployment, and ChangeTrackers puts the two together for whoever is looking.
 
     public DateTimeOffset? DeployedToDevUtc { get; set; }
 
@@ -114,7 +116,7 @@ public sealed class ChangeRequest
     {
         DeploymentEnvironment.Development => DeployedToDevUtc is not null,
         DeploymentEnvironment.Production => DeployedToProductionUtc is not null,
-        _ => false
+        _ => throw NotShared(environment)
     };
 
     /// <summary>When the change was marked into the environment, or null if it has not been.</summary>
@@ -122,14 +124,14 @@ public sealed class ChangeRequest
     {
         DeploymentEnvironment.Development => DeployedToDevUtc,
         DeploymentEnvironment.Production => DeployedToProductionUtc,
-        _ => null
+        _ => throw NotShared(environment)
     };
 
     public string? DeployedBy(DeploymentEnvironment environment) => environment switch
     {
         DeploymentEnvironment.Development => DeployedToDevByUserName,
         DeploymentEnvironment.Production => DeployedToProductionByUserName,
-        _ => null
+        _ => throw NotShared(environment)
     };
 
     /// <summary>
@@ -137,4 +139,13 @@ public sealed class ChangeRequest
     /// </summary>
     public bool IsPendingFor(DeploymentEnvironment environment) =>
         IsAppliedSuccessfully && !IsDeployedTo(environment);
+
+    /// <summary>
+    /// Local has no single answer on the change itself: each user marks their own. Asking here
+    /// is a mistake, so it fails loudly instead of answering for nobody.
+    /// </summary>
+    private static ArgumentOutOfRangeException NotShared(DeploymentEnvironment environment) =>
+        new(nameof(environment), environment, environment == DeploymentEnvironment.Local
+            ? "Local is tracked per user; use ChangeTrackers."
+            : "Not a known deployment environment.");
 }
